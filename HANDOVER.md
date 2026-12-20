@@ -1,5 +1,7 @@
 # Interview Copilot — Technical Handover
 
+> **Documentation entry point:** Start with [`docs/00-DOCUMENTATION-INDEX.md`](docs/00-DOCUMENTATION-INDEX.md). It links the complete technical handover, ten subject-specific documents, existing competitor research, and the seven committed Phase 3 Hopper reports. This file remains the quick-start historical handover.
+
 Last updated: 20 December 2026
 
 ## 1. Project objective
@@ -223,4 +225,4 @@ The original source directories were moved outside the combined repository as ba
 
 The customized OpenCluely commit and the DevKit commit are preserved in the combined history.
 
-The GitHub remote and first push are the remaining publishing steps.
+The combined repository has been published to the public GitHub remote. The expanded documentation is being maintained under `docs/`; check the latest `main` branch history for the exact current commit.
