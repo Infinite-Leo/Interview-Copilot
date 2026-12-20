@@ -1,0 +1,17 @@
+.DS_Store
+**/node_modules/
+**/.env
+**/.env.*
+!**/.env.example
+**/.venv*/
+**/dist/
+**/dist-electron/
+**/build/
+**/.whisper-models/
+**/eng.traineddata
+**/*.log
+**/auth.json
+**/chatgpt-auth*.json
+**/chatgpt-host*.json
+**/.chatgpt-auth*
+**/preferences.json
