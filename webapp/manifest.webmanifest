@@ -1,7 +1,7 @@
 {
-  "name": "OpenCluely — Invisible AI Interview Copilot",
+  "name": "OpenCluely — AI Practice Companion",
   "short_name": "OpenCluely",
-  "description": "The free, open-source AI interview copilot that stays invisible to Zoom, Meet, Teams, Discord, and OBS screen sharing.",
+  "description": "An open-source desktop app for mock interviews, learning, and explicitly permitted AI-assisted work. App windows remain visible during screen sharing.",
   "id": "/",
   "start_url": "/",
   "scope": "/",
@@ -50,7 +50,7 @@
       "sizes": "1200x630",
       "type": "image/png",
       "form_factor": "wide",
-      "label": "OpenCluely — the invisible AI interview copilot"
+      "label": "OpenCluely desktop application"
     }
   ],
   "publisher": {

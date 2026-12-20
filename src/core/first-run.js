@@ -8,12 +8,11 @@ const os = require('os');
  * Responsibilities:
  *   - Decide whether this is the user's first launch of OpenCluely
  *   - Auto-create a default `.env` from `env.example` if one is missing
- *   - Report whether a Gemini API key is configured (the only required key)
+ *   - Report whether onboarding has been completed
  *   - Persist a "first-run completed" sentinel so we don't nag on every launch
  *
- * The settings UI is the source of truth for API-key entry. This module
- * only handles the bootstrap so the user has something to edit on first
- * launch.
+ * Account credentials are managed by ChatGPTAccount in secure system storage;
+ * this module only bootstraps non-secret .env settings and onboarding state.
  */
 class FirstRunManager {
   constructor(options = {}) {
@@ -24,15 +23,12 @@ class FirstRunManager {
   }
 
   /**
-   * Returns true if this looks like a fresh install — no .env, no
-   * sentinel file, or .env exists but has no Gemini key.
+  * Returns true if the first-run sentinel or .env config file is missing.
    */
   needsOnboarding() {
     if (!fs.existsSync(this.sentinelPath)) return true;
     if (!fs.existsSync(this.envPath)) return true;
-    const content = this._readEnv();
-    const gemini = (content.GEMINI_API_KEY || '').trim();
-    return !gemini || gemini === 'your_gemini_api_key_here';
+    return false;
   }
 
   /**
@@ -79,11 +75,9 @@ class FirstRunManager {
    */
   getStatus() {
     const env = this._readEnv();
-    const gemini = (env.GEMINI_API_KEY || '').trim();
     return {
       envExists: fs.existsSync(this.envPath),
       sentinelExists: fs.existsSync(this.sentinelPath),
-      geminiConfigured: !!gemini && gemini !== 'your_gemini_api_key_here',
       azureConfigured: !!(env.AZURE_SPEECH_KEY || '').trim() && !!(env.AZURE_SPEECH_REGION || '').trim(),
       whisperConfigured: !!(env.WHISPER_COMMAND || '').trim(),
       needsOnboarding: this.needsOnboarding()
@@ -139,10 +133,8 @@ class FirstRunManager {
     }
     return [
       '# OpenCluely configuration',
-      '# Add your Google Gemini API key below — the app picks it up immediately.',
-      '# Get a key from: https://aistudio.google.com/',
-      '',
-      'GEMINI_API_KEY=your_gemini_api_key_here',
+      '# ChatGPT account credentials are managed in secure system storage.',
+      'CHATGPT_MODEL=',
       '',
       '# Speech provider: "whisper" (local) or "azure" (cloud).',
       '# WHISPER_COMMAND is auto-set to the project-local venv when you',

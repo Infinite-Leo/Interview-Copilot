@@ -16,11 +16,16 @@ document.addEventListener('DOMContentLoaded', () => {
     const whisperCaptureModeSelect = document.getElementById('whisperCaptureMode');
     const whisperResponseTargetSelect = document.getElementById('whisperResponseTarget');
     const whisperSegmentMsInput = document.getElementById('whisperSegmentMs');
-    const geminiKeyInput = document.getElementById('geminiKey');
+    const chatGPTModelSelect = document.getElementById('chatGPTModel');
+    const chatGPTStatus = document.getElementById('chatGPTStatus');
     const windowGapInput = document.getElementById('windowGap');
     const codingLanguageSelect = document.getElementById('codingLanguage');
     const activeSkillSelect = document.getElementById('activeSkill');
     const iconGrid = document.getElementById('iconGrid');
+    const interviewModeSelect = document.getElementById('interviewMode');
+    const responseLengthSelect = document.getElementById('responseLength');
+    const assistanceStatus = document.getElementById('assistanceStatus');
+    const profileFieldIds = ['candidateName', 'targetRole', 'education', 'skills', 'experience', 'projects', 'achievements', 'personalIntroduction', 'companyName', 'jobDescription', 'resumeSummary'];
 
     // Check if window.api exists
     if (!window.api) {
@@ -78,7 +83,9 @@ document.addEventListener('DOMContentLoaded', () => {
         // Always set the input value, even if empty, so the user sees what's
         // currently configured (including env-derived defaults). Previously
         // empty strings were skipped which left stale UI values.
-        if (azureKeyInput) azureKeyInput.value = settings.azureKey || '';
+        if (azureKeyInput) azureKeyInput.value = '';
+        const azureKeyStatus = document.getElementById('azureKeyStatus');
+        if (azureKeyStatus) azureKeyStatus.textContent = settings.azureKeyConfigured ? 'A key is saved securely in the local environment file.' : 'No Azure key is configured.';
         if (azureRegionInput) azureRegionInput.value = settings.azureRegion || '';
         if (whisperCommandInput) whisperCommandInput.value = settings.whisperCommand || '';
         if (whisperModelInput) whisperModelInput.value = settings.whisperModel || '';
@@ -87,7 +94,6 @@ document.addEventListener('DOMContentLoaded', () => {
         if (whisperCaptureModeSelect) whisperCaptureModeSelect.value = settings.whisperCaptureMode || 'vad';
         if (whisperResponseTargetSelect) whisperResponseTargetSelect.value = settings.whisperResponseTarget || 'both';
         if (whisperSegmentMsInput) whisperSegmentMsInput.value = settings.whisperSegmentMs || '';
-        if (geminiKeyInput) geminiKeyInput.value = settings.geminiKey || '';
         if (windowGapInput) windowGapInput.value = settings.windowGap || '';
 
         // Set C++ as default if no coding language is specified
@@ -96,6 +102,15 @@ document.addEventListener('DOMContentLoaded', () => {
         }
 
         if (settings.activeSkill && activeSkillSelect) activeSkillSelect.value = settings.activeSkill;
+        if (interviewModeSelect) interviewModeSelect.value = settings.interviewMode || 'auto';
+        if (responseLengthSelect) responseLengthSelect.value = settings.responseLength || 'standard';
+        const profile = settings.candidateProfile || {};
+        profileFieldIds.forEach((field) => {
+            const input = document.getElementById(field);
+            const key = field === 'candidateName' ? 'name' : field === 'companyName' ? 'company' : field;
+            if (input) input.value = profile[key] || '';
+        });
+        updateAssistanceStatus(!!settings.assistancePaused);
 
         // Handle icon selection
         const selectedIcon = settings.selectedIcon || settings.appIcon;
@@ -137,7 +152,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const saveSettings = () => {
         const settings = {};
         if (speechProviderSelect) settings.speechProvider = speechProviderSelect.value;
-        if (azureKeyInput) settings.azureKey = azureKeyInput.value;
+        if (azureKeyInput && azureKeyInput.value.trim()) settings.azureKey = azureKeyInput.value.trim();
         if (azureRegionInput) settings.azureRegion = azureRegionInput.value;
         if (whisperCommandInput) settings.whisperCommand = whisperCommandInput.value;
         if (whisperModelInput) settings.whisperModel = whisperModelInput.value;
@@ -146,12 +161,29 @@ document.addEventListener('DOMContentLoaded', () => {
         if (whisperCaptureModeSelect) settings.whisperCaptureMode = whisperCaptureModeSelect.value;
         if (whisperResponseTargetSelect) settings.whisperResponseTarget = whisperResponseTargetSelect.value;
         if (whisperSegmentMsInput) settings.whisperSegmentMs = whisperSegmentMsInput.value;
-        if (geminiKeyInput) settings.geminiKey = geminiKeyInput.value;
         if (windowGapInput) settings.windowGap = windowGapInput.value;
         if (codingLanguageSelect) settings.codingLanguage = codingLanguageSelect.value;
         if (activeSkillSelect) settings.activeSkill = activeSkillSelect.value;
         
         window.api.send('save-settings', settings);
+    };
+
+    const saveInterviewPreferences = async () => {
+        const candidateProfile = {};
+        profileFieldIds.forEach((field) => {
+            const input = document.getElementById(field);
+            const key = field === 'candidateName' ? 'name' : field === 'companyName' ? 'company' : field;
+            if (input) candidateProfile[key] = input.value;
+        });
+        try {
+            await window.electronAPI.saveInterviewPreferences({
+                interviewMode: interviewModeSelect?.value || 'auto',
+                responseLength: responseLengthSelect?.value || 'standard',
+                candidateProfile
+            });
+        } catch (error) {
+            if (assistanceStatus) assistanceStatus.textContent = error.message || 'Could not save interview preferences';
+        }
     };
 
     const updateSpeechFieldStates = () => {
@@ -195,8 +227,7 @@ document.addEventListener('DOMContentLoaded', () => {
         whisperCaptureModeSelect,
         whisperResponseTargetSelect,
         whisperSegmentMsInput,
-        geminiKeyInput,
-        windowGapInput
+        windowGapInput,
     ];
 
     inputs.forEach(input => {
@@ -212,6 +243,50 @@ document.addEventListener('DOMContentLoaded', () => {
             saveSettings();
         });
     }
+
+    [interviewModeSelect, responseLengthSelect].forEach((select) => {
+        select?.addEventListener('change', saveInterviewPreferences);
+    });
+    profileFieldIds.forEach((field) => {
+        const input = document.getElementById(field);
+        input?.addEventListener('change', saveInterviewPreferences);
+        input?.addEventListener('blur', saveInterviewPreferences);
+    });
+
+    const updateAssistanceStatus = (state) => {
+        if (!assistanceStatus) return;
+        const lifecycleState = typeof state === 'string' ? state : (state?.state || (state?.paused ? 'PAUSED' : 'STOPPED'));
+        const paused = lifecycleState === 'PAUSED';
+        assistanceStatus.textContent = lifecycleState === 'STOPPING'
+            ? 'Stopping · finishing audio processing…'
+            : paused
+                ? 'Paused · microphone stopped'
+                : 'Ready · microphone is stopped until you start it';
+        assistanceStatus.classList.toggle('is-paused', paused);
+        assistanceStatus.classList.toggle('is-active', lifecycleState === 'ACTIVE' || lifecycleState === 'STOPPED');
+    };
+
+    document.getElementById('pauseAssistance')?.addEventListener('click', async () => {
+        try {
+            const result = await window.electronAPI.pauseAssistance();
+            updateAssistanceStatus(result?.state || 'PAUSED');
+        } catch (error) {
+            if (assistanceStatus) assistanceStatus.textContent = error.message || 'Could not pause assistance';
+        }
+    });
+    document.getElementById('resumeAssistance')?.addEventListener('click', async () => {
+        try {
+            const result = await window.electronAPI.resumeAssistance();
+            if (result?.success) updateAssistanceStatus(result.state);
+            else if (assistanceStatus) assistanceStatus.textContent = result?.error || 'Assistance could not be resumed yet.';
+        } catch (error) {
+            if (assistanceStatus) assistanceStatus.textContent = error.message || 'Could not resume assistance';
+        }
+    });
+    window.electronAPI?.onAssistanceStatus?.((_event, state) => updateAssistanceStatus(state));
+    window.electronAPI?.getAssistanceStatus?.()
+        .then((state) => updateAssistanceStatus(state))
+        .catch(() => updateAssistanceStatus('STOPPED'));
 
     // Language selection handler
     if (codingLanguageSelect) {
@@ -237,6 +312,83 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     updateSpeechFieldStates();
+
+    const refreshChatGPTControls = async () => {
+        if (!chatGPTModelSelect || !chatGPTStatus || !window.electronAPI) return;
+        try {
+            const session = await window.electronAPI.getChatGPTSession();
+            chatGPTStatus.textContent = session.status === 'connected' && session.sharing
+                ? (session.profileLabel ? `Connected · ${session.profileLabel}` : 'Connected')
+                : session.status === 'connected' ? 'Enable ChatGPT usage sharing to continue'
+                : session.status === 'reauth_required' ? (session.error?.message || 'Reconnect your ChatGPT account')
+                : session.status === 'connecting' ? 'Waiting for ChatGPT sign-in…' : 'Not connected';
+            chatGPTModelSelect.innerHTML = '<option value="">Select a model</option>';
+            if (session.status === 'connected' && session.sharing) {
+                const [models, settings] = await Promise.all([
+                    window.electronAPI.listChatGPTModels(),
+                    window.electronAPI.getSettings()
+                ]);
+                models.forEach((model) => {
+                    const option = document.createElement('option');
+                    option.value = model.slug;
+                    option.textContent = model.displayName || model.slug;
+                    chatGPTModelSelect.appendChild(option);
+                });
+                if (models.some((model) => model.slug === settings.chatGPTModel)) {
+                    chatGPTModelSelect.value = settings.chatGPTModel;
+                }
+            } else {
+                chatGPTModelSelect.innerHTML = '<option value="">Sign in to load models</option>';
+            }
+        } catch (error) {
+            chatGPTStatus.textContent = error.message || 'Could not load account status';
+        }
+    };
+
+    document.getElementById('connectChatGPT')?.addEventListener('click', async (event) => {
+        const button = event.currentTarget;
+        button.disabled = true;
+        chatGPTStatus.textContent = 'Waiting for ChatGPT sign-in…';
+        try {
+            await window.electronAPI.signInToChatGPT();
+            await refreshChatGPTControls();
+        } catch (error) {
+            chatGPTStatus.textContent = error.message || 'Sign-in failed';
+        } finally {
+            button.disabled = false;
+        }
+    });
+
+    document.getElementById('testChatGPT')?.addEventListener('click', async () => {
+        chatGPTStatus.textContent = 'Testing connection…';
+        try {
+            const result = await window.electronAPI.testChatGPTConnection();
+            chatGPTStatus.textContent = result.success
+                ? `Connected · ${result.model} · ${result.latency} ms`
+                : (result.error || 'Connection test failed');
+        } catch (error) {
+            chatGPTStatus.textContent = error.message || 'Connection test failed';
+        }
+    });
+
+    document.getElementById('disconnectChatGPT')?.addEventListener('click', async () => {
+        try {
+            await window.electronAPI.disconnectChatGPTAccount();
+            await refreshChatGPTControls();
+        } catch (error) {
+            chatGPTStatus.textContent = error.message || 'Disconnect failed';
+        }
+    });
+
+    chatGPTModelSelect?.addEventListener('change', async () => {
+        if (!chatGPTModelSelect.value) return;
+        try {
+            const result = await window.electronAPI.selectChatGPTModel(chatGPTModelSelect.value);
+            chatGPTStatus.textContent = `Model selected · ${result.model}`;
+        } catch (error) {
+            chatGPTStatus.textContent = error.message || 'Could not select model';
+        }
+    });
 
     // Initialize icon grid with correct paths
     const initializeIconGrid = () => {
@@ -325,6 +477,7 @@ document.addEventListener('DOMContentLoaded', () => {
     // Request settings on load
     setTimeout(() => {
         requestCurrentSettings();
+        refreshChatGPTControls();
     }, 200);
 
     // ESC key to close

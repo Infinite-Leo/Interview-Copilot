@@ -17,11 +17,20 @@ class MainWindowUI {
         this.isRecording = false;
         this.speechAvailable = false; // track availability
         this._popoverHideTimeout = null;
-        // Renderer-side audio capture state (used for Whisper on Windows)
+        // Renderer-side audio capture state (used for Whisper on Windows/macOS)
         this._audioContext = null;
-        this._mediaStream = null;
         this._scriptNode = null;
-        this._captureInterval = null;
+        this._captureId = null;
+        this._rendererMicCapture = typeof window.RendererMicCapture === 'function'
+            ? new window.RendererMicCapture({
+                getUserMedia: (constraints) => navigator.mediaDevices.getUserMedia(constraints),
+                onStream: (stream, captureId, isCurrent) => this._connectRendererAudioStream(stream, captureId, isCurrent),
+                onStop: () => this._stopRendererAudioGraph(),
+                onFailure: async (captureId, error) => {
+                    await window.electronAPI?.reportRendererAudioCaptureFailed?.(captureId, error.message);
+                }
+            })
+            : null;
         
         // Define available skills for navigation
         this.availableSkills = [
@@ -305,7 +314,7 @@ class MainWindowUI {
         if (this.settingsIndicator) {
             this.settingsIndicator.addEventListener('click', () => {
                 if (this.isInteractive) {
-                    this.showSettingsMenu();
+                    window.electronAPI?.showSettings?.();
                 }
             });
         }
@@ -425,12 +434,12 @@ class MainWindowUI {
                 this.handleInteractionModeChanged(interactive);
             });
 
-            window.electronAPI.onRecordingStarted(() => {
-                this.handleRecordingStarted();
+            window.electronAPI.onRecordingStarted((_event, data) => {
+                this.handleRecordingStarted(data);
             });
 
-            window.electronAPI.onRecordingStopped(() => {
-                this.handleRecordingStopped();
+            window.electronAPI.onRecordingStopped((_event, data) => {
+                this.handleRecordingStopped(data);
             });
 
             window.electronAPI.onSkillChanged((event, data) => {
@@ -641,33 +650,28 @@ class MainWindowUI {
         logger.debug('Screenshot request received', { component: 'MainWindowUI' });
     }
 
-    handleRecordingStarted() {
+    handleRecordingStarted(captureInfo = {}) {
         this.isRecording = true;
+        this._captureId = captureInfo.captureId ?? null;
         if (this.micButton) {
             this.micButton.classList.add('recording');
         }
-        // On Windows and macOS, Whisper audio is captured here in the renderer
-        // (Web Audio API) rather than the main process: Windows lacks sox/rec/
-        // arecord, and macOS avoids an unbundled Homebrew `sox`. Must match the
-        // main process's useRendererCapture gate (speech.service.js). Linux uses
-        // the native recorder. navigator.userAgentData is preferred when present
-        // since navigator.platform is deprecated.
-        const platform = (typeof navigator !== 'undefined' &&
-          ((navigator.userAgentData && navigator.userAgentData.platform) ||
-            navigator.platform || '')).toLowerCase();
-        const useRendererCapture = platform.includes('win') || platform.includes('mac');
-        if (useRendererCapture) {
-            this._startRendererAudioCapture();
+        if (captureInfo.rendererCapture) {
+            this._startRendererAudioCapture(captureInfo.captureId);
         }
         logger.debug('Recording started', { component: 'MainWindowUI' });
     }
 
-    handleRecordingStopped() {
+    handleRecordingStopped(captureInfo = {}) {
+        if (captureInfo.captureId != null && this._captureId != null && captureInfo.captureId !== this._captureId) {
+            return;
+        }
         this.isRecording = false;
+        this._captureId = null;
         if (this.micButton) {
             this.micButton.classList.remove('recording');
         }
-        this._stopRendererAudioCapture();
+        this._rendererMicCapture?.stop(captureInfo.captureId ?? null);
         logger.debug('Recording stopped', { component: 'MainWindowUI' });
     }
 
@@ -676,82 +680,67 @@ class MainWindowUI {
      * This is used for Whisper on Windows where node-record-lpcm16's sox/rec
      * dependencies are unavailable.
      */
-    async _startRendererAudioCapture() {
+    _startRendererAudioCapture(captureId) {
+        if (!this._rendererMicCapture) {
+            window.electronAPI?.reportRendererAudioCaptureFailed?.(captureId, 'Renderer microphone capture helper is unavailable.');
+            return;
+        }
+        this._rendererMicCapture.start(captureId);
+    }
+
+    async _connectRendererAudioStream(stream, captureId, isCurrent) {
         try {
-            this._stopRendererAudioCapture();
-
-            const stream = await navigator.mediaDevices.getUserMedia({
-                audio: {
-                    echoCancellation: true,
-                    noiseSuppression: true,
-                    autoGainControl: true,
-                    sampleRate: { ideal: 16000 }
-                }
-            });
-            this._mediaStream = stream;
-
-            const audioContext = new (window.AudioContext || window.webkitAudioContext)({
-                sampleRate: 16000
-            });
+            if (!isCurrent()) return false;
+            const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+            if (!AudioContextClass) throw new Error('Web Audio is unavailable in this window.');
+            const audioContext = new AudioContextClass({ sampleRate: 16000 });
             this._audioContext = audioContext;
-
             const source = audioContext.createMediaStreamSource(stream);
-            const bufferSize = 4096;
-            const scriptNode = audioContext.createScriptProcessor(bufferSize, 1, 1);
+            const scriptNode = audioContext.createScriptProcessor(4096, 1, 1);
             this._scriptNode = scriptNode;
 
             scriptNode.onaudioprocess = (event) => {
-                if (!this.isRecording || !window.electronAPI || !window.electronAPI.sendAudioChunk) {
-                    return;
-                }
+                if (!isCurrent() || !this.isRecording || this._captureId !== captureId) return;
                 const inputData = event.inputBuffer.getChannelData(0);
                 const pcm16 = new Int16Array(inputData.length);
                 for (let i = 0; i < inputData.length; i++) {
-                    const s = Math.max(-1, Math.min(1, inputData[i]));
-                    pcm16[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
+                    const sample = Math.max(-1, Math.min(1, inputData[i]));
+                    pcm16[i] = sample < 0 ? sample * 0x8000 : sample * 0x7FFF;
                 }
-                window.electronAPI.sendAudioChunk(pcm16.buffer);
+                window.electronAPI?.sendAudioChunk?.(pcm16.buffer, captureId);
             };
-
             source.connect(scriptNode);
             scriptNode.connect(audioContext.destination);
-
+            if (!isCurrent()) return false;
+            const result = await window.electronAPI.reportRendererAudioCaptureReady(captureId);
+            if (!isCurrent()) return false;
+            if (!result?.accepted) throw new Error('Microphone capture request is no longer active.');
             logger.info('Renderer audio capture started', { component: 'MainWindowUI' });
+            return true;
         } catch (error) {
+            if (!isCurrent()) return false;
             logger.error('Failed to start renderer audio capture', {
                 component: 'MainWindowUI',
                 error: error.message
             });
-            // Notify main process so it can stop the recording state
-            try {
-                await window.electronAPI.stopSpeechRecognition();
-            } catch (_) { /* ignore */ }
+            throw error;
         }
     }
 
-    _stopRendererAudioCapture() {
+    _stopRendererAudioGraph() {
         try {
             if (this._scriptNode) {
                 this._scriptNode.disconnect();
                 this._scriptNode.onaudioprocess = null;
                 this._scriptNode = null;
             }
-            if (this._mediaStream) {
-                this._mediaStream.getTracks().forEach((track) => track.stop());
-                this._mediaStream = null;
-            }
             if (this._audioContext) {
                 this._audioContext.close().catch(() => {});
                 this._audioContext = null;
             }
-            if (this._captureInterval) {
-                clearInterval(this._captureInterval);
-                this._captureInterval = null;
-            }
         } catch (error) {
-            logger.error('Error stopping renderer audio capture', {
-                component: 'MainWindowUI',
-                error: error.message
+            logger.error('Error stopping renderer audio graph', {
+                component: 'MainWindowUI', error: error.message
             });
         }
     }
@@ -999,118 +988,6 @@ class MainWindowUI {
             message,
             type
         });
-    }
-
-    async showGeminiConfig() {
-        try {
-            const status = await window.electronAPI.getGeminiStatus();
-            
-            const modal = this.createGeminiConfigModal(status);
-            document.body.appendChild(modal);
-            
-            logger.debug('Gemini config modal shown', { component: 'MainWindowUI' });
-        } catch (error) {
-            logger.error('Failed to show Gemini config', {
-                component: 'MainWindowUI',
-                error: error.message
-            });
-            this.showNotification('Failed to load Gemini configuration', 'error');
-        }
-    }
-
-    createGeminiConfigModal(status) {
-        const modal = document.createElement('div');
-        modal.className = 'fixed inset-0 bg-black bg-opacity-75 flex items-center justify-center z-50';
-        modal.innerHTML = `
-            <div class="bg-gray-900 text-white p-6 rounded-lg max-w-md w-full">
-                <div class="flex justify-between items-center mb-4">
-                    <h2 class="text-xl font-bold">🤖 Gemini Flash 1.5 Configuration</h2>
-                    <button class="text-gray-400 hover:text-white" onclick="this.closest('.fixed').remove()">✕</button>
-                </div>
-                
-                <div class="mb-4 p-3 rounded ${status.hasApiKey ? 'bg-green-900' : 'bg-red-900'}">
-                    <p><strong>Status:</strong> ${status.hasApiKey ? 'Configured' : 'Not Configured'}</p>
-                    <p><strong>Model:</strong> ${status.model}</p>
-                </div>
-                
-                <div class="mb-4">
-                    <label class="block text-sm font-medium mb-2">API Key:</label>
-                    <input type="password" id="geminiApiKey" placeholder="Enter your Gemini API key" 
-                           class="w-full p-2 bg-gray-800 border border-gray-600 rounded text-white">
-                    <p class="text-xs text-gray-400 mt-1">
-                        Get your API key from: <a href="https://aistudio.google.com/app/apikey" target="_blank" class="text-blue-400">Google AI Studio</a>
-                    </p>
-                </div>
-                
-                <div class="flex space-x-2">
-                    <button onclick="mainWindowUI.configureGemini()" class="flex-1 bg-blue-600 hover:bg-blue-700 px-4 py-2 rounded">
-                        Configure
-                    </button>
-                    <button onclick="mainWindowUI.testGeminiConnection()" class="flex-1 bg-green-600 hover:bg-green-700 px-4 py-2 rounded">
-                        Test Connection
-                    </button>
-                </div>
-                
-                <div class="mt-4 text-center">
-                    <button class="bg-gray-600 hover:bg-gray-700 px-4 py-2 rounded" onclick="this.closest('.fixed').remove()">
-                        Close
-                    </button>
-                </div>
-            </div>
-        `;
-        return modal;
-    }
-
-    async configureGemini() {
-        const apiKey = document.getElementById('geminiApiKey').value.trim();
-        if (!apiKey) {
-            this.showNotification('Please enter an API key', 'error');
-            return;
-        }
-        
-        try {
-            const result = await window.electronAPI.setGeminiApiKey(apiKey);
-            if (result.success) {
-                this.showNotification('Gemini API key configured successfully!', 'success');
-                document.querySelector('.fixed').remove();
-                
-                logger.info('Gemini API key configured', { component: 'MainWindowUI' });
-            } else {
-                this.showNotification(`Configuration failed: ${result.error}`, 'error');
-                logger.error('Gemini configuration failed', {
-                    component: 'MainWindowUI',
-                    error: result.error
-                });
-            }
-        } catch (error) {
-            this.showNotification(`Error: ${error.message}`, 'error');
-            logger.error('Gemini configuration error', {
-                component: 'MainWindowUI',
-                error: error.message
-            });
-        }
-    }
-
-    async testGeminiConnection() {
-        try {
-            const result = await window.electronAPI.testGeminiConnection();
-            if (result.success) {
-                this.showNotification('Gemini connection test successful!', 'success');
-                logger.info('Gemini connection test successful', { component: 'MainWindowUI' });
-            } else {
-                this.showNotification(`Connection test failed: ${result.error}`, 'error');
-                logger.error('Gemini connection test failed', {
-                    component: 'MainWindowUI',
-                    error: result.error
-                });
-            }
-        } catch (error) {
-            this.showNotification(`Error: ${error.message}`, 'error');
-            logger.error('Gemini connection test error', {
-                component: 'MainWindowUI',
-                error: error.message
-            });
-        }
     }
 
     setupSettingsShortcut() {

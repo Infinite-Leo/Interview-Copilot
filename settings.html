@@ -173,7 +173,7 @@
             border-color: rgba(255, 255, 255, 0.3);
         }
 
-        /* Stealth scrollbar */
+        /* Minimal scrollbar styling */
         ::-webkit-scrollbar {
             width: 2px;
         }
@@ -261,6 +261,23 @@
             width: 100%;
         }
 
+        .profile-grid {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 12px;
+        }
+        .profile-field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+        .profile-field.full-width { grid-column: 1 / -1; }
+        .profile-field label { font-size: 12px; color: rgba(255,255,255,.82); }
+        .profile-field textarea { width: 100%; max-width: none; min-height: 70px; resize: vertical; }
+        .profile-field textarea.large { min-height: 110px; }
+        .interview-intro { color: rgba(255,255,255,.62); font-size: 12px; line-height: 1.5; margin: 0 0 14px; }
+        .privacy-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+        .privacy-status { font-size: 13px; font-weight: 600; margin-top: 8px; }
+        .privacy-status.is-paused { color: #fca5a5; }
+        .privacy-status.is-active { color: #86efac; }
+        @media (max-width: 620px) { .profile-grid { grid-template-columns: 1fr; } .profile-field.full-width { grid-column: auto; } }
+
         .settings-note {
             font-size: 11px;
             color: rgba(255, 255, 255, 0.65);
@@ -292,6 +309,61 @@
         </div>
         
         <div class="settings-content">
+            <div class="settings-section">
+                <div class="settings-section-title"><i class="fas fa-comments"></i> Interview Coaching</div>
+                <div class="settings-section-content">
+                    <p class="interview-intro">Suggestions use only the profile facts you enter here. If a detail is missing, the coach will mark a placeholder instead of inventing experience. Profile data is stored locally in OpenCluely app data.</p>
+                    <div class="settings-item">
+                        <div><div class="settings-item-label">Interview mode</div><div class="settings-item-description">Choose the response framework or let the coach infer it.</div></div>
+                        <select class="input-field" id="interviewMode">
+                            <option value="auto">Automatic</option>
+                            <option value="technical">Technical</option>
+                            <option value="hr">HR</option>
+                            <option value="behavioral">Behavioral · STAR</option>
+                            <option value="coding">Coding</option>
+                            <option value="system-design">System design</option>
+                            <option value="resume">Resume-based</option>
+                            <option value="company">Company-specific</option>
+                            <option value="follow-up">Follow-up</option>
+                        </select>
+                    </div>
+                    <div class="settings-item">
+                        <div><div class="settings-item-label">Answer length</div><div class="settings-item-description">Controls how much detail appears in each suggestion.</div></div>
+                        <select class="input-field" id="responseLength">
+                            <option value="quick">Quick</option>
+                            <option value="standard">Standard</option>
+                            <option value="detailed">Detailed</option>
+                        </select>
+                    </div>
+                    <div class="profile-grid">
+                        <div class="profile-field"><label for="candidateName">Candidate name</label><input class="input-field" id="candidateName" autocomplete="name"></div>
+                        <div class="profile-field"><label for="targetRole">Target role</label><input class="input-field" id="targetRole" placeholder="e.g. Backend Engineer"></div>
+                        <div class="profile-field"><label for="companyName">Company</label><input class="input-field" id="companyName"></div>
+                        <div class="profile-field"><label for="education">Education</label><textarea class="input-field" id="education"></textarea></div>
+                        <div class="profile-field"><label for="skills">Skills</label><textarea class="input-field" id="skills"></textarea></div>
+                        <div class="profile-field"><label for="experience">Work experience</label><textarea class="input-field" id="experience"></textarea></div>
+                        <div class="profile-field"><label for="projects">Projects</label><textarea class="input-field" id="projects"></textarea></div>
+                        <div class="profile-field"><label for="achievements">Achievements</label><textarea class="input-field" id="achievements"></textarea></div>
+                        <div class="profile-field full-width"><label for="personalIntroduction">Personal introduction</label><textarea class="input-field large" id="personalIntroduction" placeholder="Your preferred, factual answer to ‘Tell me about yourself.’"></textarea></div>
+                        <div class="profile-field full-width"><label for="resumeSummary">Resume summary / relevant facts</label><textarea class="input-field large" id="resumeSummary" placeholder="Paste a concise summary of your resume. Do not include sensitive identifiers."></textarea></div>
+                        <div class="profile-field full-width"><label for="jobDescription">Job description</label><textarea class="input-field large" id="jobDescription"></textarea></div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="settings-section">
+                <div class="settings-section-title"><i class="fas fa-shield-halved"></i> Privacy & Session</div>
+                <div class="settings-section-content">
+                    <div class="privacy-row">
+                        <div><div class="settings-item-label">Assistance status</div><div class="settings-item-description">Pause stops microphone capture, discards buffered speech, blocks new answers, and cancels active generation. Resume never starts the microphone automatically.</div><div id="assistanceStatus" class="privacy-status">Checking…</div></div>
+                        <div class="header-actions">
+                            <button class="btn btn-danger" id="pauseAssistance"><i class="fas fa-pause"></i> Pause assistance</button>
+                            <button class="btn" id="resumeAssistance"><i class="fas fa-play"></i> Resume</button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
             <div class="settings-section">
                 <div class="settings-section-title">
                     <i class="fas fa-code"></i>
@@ -368,9 +440,9 @@
                         <div class="settings-item">
                             <div>
                                 <div class="settings-item-label">Azure Speech Key</div>
-                                <div class="settings-item-description">Your Azure Cognitive Services API key</div>
+                                <div class="settings-item-description" id="azureKeyStatus">Azure key status</div>
                             </div>
-                            <input type="password" class="input-field" id="azureKey" placeholder="Enter your Azure key">
+                            <input type="password" class="input-field" id="azureKey" placeholder="Enter a new Azure key; saved keys are never reloaded into this field">
                         </div>
                         <div class="settings-item">
                             <div>
@@ -459,15 +531,26 @@
             <div class="settings-section">
                 <div class="settings-section-title">
                     <i class="fas fa-robot"></i>
-                    Gemini Settings
+                    ChatGPT Account
                 </div>
                 <div class="settings-section-content">
                     <div class="settings-item">
                         <div>
-                            <div class="settings-item-label">Google API Key</div>
-                            <div class="settings-item-description">Your Google API key for Gemini models</div>
+                            <div class="settings-item-label">Connection status</div>
+                            <div class="settings-item-description" id="chatGPTStatus">Checking account…</div>
                         </div>
-                        <input type="password" class="input-field" id="geminiKey" placeholder="Enter your Google API key">
+                    </div>
+                    <div class="settings-item">
+                        <div>
+                            <div class="settings-item-label">ChatGPT model</div>
+                            <div class="settings-item-description">Choose a model available to your signed-in account</div>
+                        </div>
+                        <select class="input-field" id="chatGPTModel"><option value="">Sign in to load models</option></select>
+                    </div>
+                    <div class="settings-item" style="justify-content:flex-start; gap:8px; flex-wrap:wrap;">
+                        <button class="btn" id="connectChatGPT"><i class="fas fa-right-to-bracket"></i> Sign in</button>
+                        <button class="btn" id="testChatGPT"><i class="fas fa-plug"></i> Test connection</button>
+                        <button class="btn btn-danger" id="disconnectChatGPT"><i class="fas fa-link-slash"></i> Disconnect</button>
                     </div>
                 </div>
             </div>

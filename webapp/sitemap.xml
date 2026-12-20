@@ -10,8 +10,8 @@
     <priority>1.0</priority>
     <image:image>
       <image:loc>https://opencluely.techycsr.dev/og-image.png</image:loc>
-      <image:title>OpenCluely — Invisible AI Interview Copilot</image:title>
-      <image:caption>The free, open-source AI interview copilot that stays invisible to Zoom, Meet, Teams, Discord, and OBS screen sharing.</image:caption>
+      <image:title>OpenCluely — AI Practice Companion</image:title>
+      <image:caption>An open-source desktop app for practice and explicitly permitted AI-assisted work. App windows remain visible during screen sharing.</image:caption>
     </image:image>
     <xhtml:link rel="alternate" hreflang="en" href="https://opencluely.techycsr.dev/" />
     <xhtml:link rel="alternate" hreflang="x-default" href="https://opencluely.techycsr.dev/" />

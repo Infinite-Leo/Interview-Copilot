@@ -1,4 +1,4 @@
-const { BrowserWindow, screen, desktopCapturer, shell } = require('electron');
+const { BrowserWindow, screen, shell } = require('electron');
 const path = require('path');
 const logger = require('../core/logger').createServiceLogger('WINDOW');
 const config = require('../core/config');
@@ -11,17 +11,6 @@ class WindowManager {
     this.isVisible = false;
     this.currentDisplay = null;
     this.screenWatcher = null;
-    this.desktopWatcher = null;
-    this.lastActiveSpace = null;
-    this.screenCaptureAvailabilityWatcher = null;
-    this.isScreenBeingShared = false;
-    this.wasVisibleBeforeSharing = false;
-    this.screenCaptureStatus = {
-      available: null,
-      lastError: null,
-      lastCheckedAt: null
-    };
-    this.isCheckingScreenCaptureStatus = false;
     this.isInitialized = false;
     this.isInitializing = false;
     this.isRecording = false;
@@ -55,23 +44,23 @@ class WindowManager {
         height: 480,
         file: 'llm-response.html',
         title: 'AI Response',
-        alwaysOnTop: true
+        alwaysOnTop: false
       },
       settings: {
-        width: 400,
-        height: 380,
+        width: 720,
+        height: 700,
         file: 'settings.html',
         title: 'Settings',
         frame: false,
         titleBarStyle: 'hidden',
         transparent: true,
-        skipTaskbar: true,
+        skipTaskbar: false,
         resizable: false,
         minimizable: false,
         maximizable: false,
         closable: false,
-        alwaysOnTop: true,
-        visibleOnAllWorkspaces: true,
+        alwaysOnTop: false,
+        visibleOnAllWorkspaces: false,
         fullscreenable: false
       },
       onboarding: {
@@ -82,13 +71,13 @@ class WindowManager {
         frame: false,
         titleBarStyle: 'hidden',
         transparent: true,
-        skipTaskbar: true,
+        skipTaskbar: false,
         resizable: false,
         minimizable: false,
         maximizable: false,
         closable: true,
-        alwaysOnTop: true,
-        visibleOnAllWorkspaces: true,
+        alwaysOnTop: false,
+        visibleOnAllWorkspaces: false,
         fullscreenable: false
       }
     };
@@ -112,7 +101,7 @@ class WindowManager {
     
     try {
       // Pass autoShow so the main window doesn't flash visible during
-      // first-run onboarding before the user has configured API keys.
+      // first-run onboarding before the user has connected an account.
       await this.createMainWindow({ autoShow: showMainWindow });
       await this.createChatWindow();
       await this.createLLMResponseWindow();
@@ -120,7 +109,6 @@ class WindowManager {
       
       this.setupWindowEventHandlers();
       this.setupScreenTracking();
-      this.setupScreenCaptureAvailabilityWatcher();
 
       // Make windows interactive by default so they are not click-through
       this.setInteractive(true);
@@ -142,87 +130,19 @@ class WindowManager {
 
   async showMainWindow() {
     const mainWindow = this.windows.get('main');
-    if (!mainWindow) return;
-    
-    // Immediate always-on-top enforcement for main window
-    if (process.platform === 'darwin') {
-      try {
-        mainWindow.setAlwaysOnTop(true, 'screen-saver', 2);
-      } catch (error) {
-        mainWindow.setAlwaysOnTop(true, 'floating', 2);
-      }
-    } else {
-      mainWindow.setAlwaysOnTop(true);
-    }
-    
-    // Wait for app to fully initialize and detect current desktop
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    if (!mainWindow || mainWindow.isDestroyed()) return;
     this.showOnCurrentDesktop(mainWindow);
-    
-    // Additional enforcement after showing
-    await new Promise((resolve) => setTimeout(resolve, 200));
-    if (!mainWindow.isDestroyed()) {
-      if (process.platform === 'darwin') {
-        try {
-          mainWindow.setAlwaysOnTop(true, 'screen-saver', 2);
-        } catch (error) {
-          mainWindow.setAlwaysOnTop(true, 'floating', 2);
-        }
-      } else {
-        mainWindow.setAlwaysOnTop(true);
-      }
-    }
-    
     this.isVisible = true;
     logger.info('Main window displayed');
-    // Notify renderer to refresh speech availability
     mainWindow.webContents.send('main-window-shown', {});
   }
 
   async createMainWindow(options = {}) {
     const { autoShow = true } = options;
-    if (this.windows.has('main')) {
-      return this.windows.get('main');
-    }
-    const window = await this.createWindow('main', false); // Don't show during creation
+    if (this.windows.has('main')) return this.windows.get('main');
+    const window = await this.createWindow('main', false);
     this.windows.set('main', window);
-
-    // Always-on-top must be set even when we're deferring the visual
-    // show — it persists into the future showOnCurrentDesktop call.
-    if (process.platform === 'darwin') {
-      try {
-        window.setAlwaysOnTop(true, 'screen-saver', 2);
-      } catch (error) {
-        window.setAlwaysOnTop(true, 'floating', 2);
-      }
-    } else {
-      window.setAlwaysOnTop(true);
-    }
-
-    // Only auto-show when explicitly allowed (e.g. not during first-run
-    // onboarding). The single entry point for showing the overlay is
-    // `showMainWindow()` — callers control timing via the flag below.
-    if (autoShow) {
-      // Wait for app to fully initialize and detect current desktop
-      setTimeout(() => {
-        this.showOnCurrentDesktop(window);
-        // Additional enforcement after showing
-        setTimeout(() => {
-          if (!window.isDestroyed()) {
-            if (process.platform === 'darwin') {
-              try {
-                window.setAlwaysOnTop(true, 'screen-saver', 2);
-              } catch (error) {
-                window.setAlwaysOnTop(true, 'floating', 2);
-              }
-            } else {
-              window.setAlwaysOnTop(true);
-            }
-          }
-        }, 200);
-      }, 100);
-    }
-
+    if (autoShow) this.showOnCurrentDesktop(window);
     return window;
   }
 
@@ -283,14 +203,10 @@ class WindowManager {
       },
       show: false, // Never show during creation, use showOnCurrentDesktop instead
       title: windowConfig.title,
-      skipTaskbar: true,
-      alwaysOnTop: true,
-      visibleOnAllWorkspaces: true,
+      skipTaskbar: false,
+      alwaysOnTop: false,
+      visibleOnAllWorkspaces: false,
       fullscreenable: false,
-      // Platform-specific always-on-top settings
-      ...(process.platform === 'darwin' && {
-        level: 'floating' // Start with floating level for macOS
-      })
     };
 
     // Type-specific window configurations
@@ -469,9 +385,6 @@ class WindowManager {
   // Position the window
     this.positionWindow(window, type);
     
-  // Apply simplified stealth measures
-    this.applyStealthMeasures(window, type);
-    
   // Initialize interaction mode based on current state for ALL windows
     if (this.isInteractive) {
       window.setIgnoreMouseEvents(false);
@@ -535,162 +448,6 @@ class WindowManager {
     });
 
     return window;
-  }
-
-  applyStealthMeasures(window, type) {
-    // Enhanced always-on-top enforcement for all platforms
-    if (process.platform === 'darwin') {
-      // macOS: Use native window level constants for maximum effectiveness
-      try {
-        // Try the most aggressive levels first
-        const levels = [
-          'screen-saver',    // Highest level
-          'pop-up-menu',     // Menu level
-          'modal-panel',     // Modal panel level
-          'floating',        // Floating level
-          'normal'           // Fallback to normal with alwaysOnTop
-        ];
-        
-        let levelSet = false;
-        for (const level of levels) {
-          try {
-            window.setAlwaysOnTop(true, level, 1);
-            levelSet = true;
-            logger.debug(`Successfully set always-on-top with level: ${level}`, { type });
-            break;
-          } catch (levelError) {
-            logger.debug(`Failed to set level: ${level}`, { error: levelError.message });
-          }
-        }
-        
-        if (!levelSet) {
-          // Final fallback
-          window.setAlwaysOnTop(true);
-        }
-        
-        // Additional macOS-specific enforcement
-        setTimeout(() => {
-          if (!window.isDestroyed()) {
-            try {
-              // Force re-application of always-on-top
-              window.setAlwaysOnTop(false);
-              setTimeout(() => {
-                if (!window.isDestroyed()) {
-                  window.setAlwaysOnTop(true, 'floating', 1);
-                }
-              }, 50);
-            } catch (error) {
-              logger.warn('Error in macOS re-enforcement', { error: error.message });
-            }
-          }
-        }, 200);
-        
-      } catch (error) {
-        logger.warn('Error setting always-on-top for macOS', { error: error.message });
-        // Absolute fallback
-        window.setAlwaysOnTop(true);
-      }
-    } else if (process.platform === 'win32') {
-      // Windows: Multiple enforcement attempts
-      window.setAlwaysOnTop(true);
-      
-      setTimeout(() => {
-        if (!window.isDestroyed()) {
-          window.setAlwaysOnTop(true);
-        }
-      }, 100);
-      
-      setTimeout(() => {
-        if (!window.isDestroyed()) {
-          window.setAlwaysOnTop(true);
-        }
-      }, 500);
-      
-    } else {
-      // Linux and other platforms
-      window.setAlwaysOnTop(true);
-      
-      setTimeout(() => {
-        if (!window.isDestroyed()) {
-          window.setAlwaysOnTop(true);
-        }
-      }, 100);
-    }
-
-    // Ensure window appears on all workspaces/desktops initially
-    window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
-    
-    // Hide from taskbar to maintain stealth
-    window.setSkipTaskbar(true);
-    
-    // Make window undetectable by screen capture (if supported)
-    try {
-      window.setContentProtection(true);
-      if (process.platform === 'linux' && !this._warnedNoContentProtection) {
-        this._warnedNoContentProtection = true;
-        logger.warn('Screen-capture protection is unavailable on Linux (Electron limitation). The overlay WILL be visible in screen shares. This stealth feature only works on macOS and Windows.');
-      }
-    } catch (error) {
-      logger.debug('Content protection not supported on this platform');
-    }
-    
-    // More aggressive event listeners to maintain always-on-top behavior
-    const enforceAlwaysOnTop = () => {
-      if (!window.isDestroyed()) {
-        try {
-          if (process.platform === 'darwin') {
-            // Try multiple levels on macOS
-            window.setAlwaysOnTop(true, 'floating', 1);
-            setTimeout(() => {
-              if (!window.isDestroyed()) {
-                window.setAlwaysOnTop(true, 'screen-saver', 1);
-              }
-            }, 50);
-          } else {
-            window.setAlwaysOnTop(true);
-          }
-        } catch (error) {
-          logger.debug('Error in enforceAlwaysOnTop', { error: error.message });
-        }
-      }
-    };
-    
-    // Event-based enforcement
-    window.on('blur', () => {
-      setTimeout(enforceAlwaysOnTop, 50);
-      setTimeout(enforceAlwaysOnTop, 200);
-      setTimeout(enforceAlwaysOnTop, 500);
-    });
-    
-    window.on('show', () => {
-      setTimeout(enforceAlwaysOnTop, 50);
-      setTimeout(enforceAlwaysOnTop, 200);
-    });
-    
-    window.on('focus', () => {
-      setTimeout(enforceAlwaysOnTop, 50);
-    });
-    
-    window.on('restore', () => {
-      setTimeout(enforceAlwaysOnTop, 50);
-    });
-    
-    // Periodic enforcement every 3 seconds (more frequent)
-    const periodicEnforcement = setInterval(() => {
-      if (window.isDestroyed()) {
-        clearInterval(periodicEnforcement);
-        return;
-      }
-      enforceAlwaysOnTop();
-    }, 3000);
-    
-    logger.debug('Applied enhanced stealth measures with aggressive always-on-top', {
-      type,
-      platform: process.platform,
-      alwaysOnTop: true,
-      visibleOnAllWorkspaces: true,
-      skipTaskbar: true
-    });
   }
 
   positionWindow(window, type) {
@@ -825,63 +582,9 @@ class WindowManager {
 
   showOnCurrentDesktop(win) {
     if (!win || win.isDestroyed()) return;
-
-    const llmWin = this.windows.get('llmResponse');
-    const isLLM = llmWin && !llmWin.isDestroyed() && win.id === llmWin.id;
-
-    if (process.platform === 'darwin') {
-      // macOS: prevent space switching and keep visibility stable
-      win.hide();
-      win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
-
-      const setMacOSAlwaysOnTop = () => {
-        if (win.isDestroyed()) return;
-        try {
-          win.setAlwaysOnTop(true, 'screen-saver', 2);
-        } catch {
-          try { win.setAlwaysOnTop(true, 'pop-up-menu', 2); }
-          catch { try { win.setAlwaysOnTop(true, 'floating', 2); }
-          catch { win.setAlwaysOnTop(true); }}
-        }
-      };
-
-      setMacOSAlwaysOnTop();
-
-      setTimeout(() => {
-        if (win.isDestroyed()) return;
-        win.show();
-        win.focus();
-        setMacOSAlwaysOnTop();
-        setTimeout(() => { if (!win.isDestroyed()) setMacOSAlwaysOnTop(); }, 100);
-        // Keep LLM window visible across workspaces; others revert
-        setTimeout(() => {
-          if (win.isDestroyed()) return;
-          if (!isLLM) {
-            win.setVisibleOnAllWorkspaces(false);
-          }
-          setMacOSAlwaysOnTop();
-        }, 300);
-      }, 50);
-    } else {
-      // Linux/Windows
-      win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
-      win.setAlwaysOnTop(true);
-      win.show();
-      win.focus();
-      setTimeout(() => {
-        if (win.isDestroyed()) return;
-        if (!isLLM) {
-          win.setVisibleOnAllWorkspaces(false);
-        }
-        win.setAlwaysOnTop(true);
-      }, 500);
-    }
-
-    logger.debug('Showing window on current desktop with enhanced always-on-top', {
-      platform: process.platform,
-      windowId: win.id,
-      isDestroyed: win.isDestroyed()
-    });
+    win.show();
+    win.focus();
+    logger.debug('Displayed window using normal desktop visibility', { title: win.getTitle() });
   }
   
   setupWindowEventHandlers() {
@@ -923,108 +626,6 @@ class WindowManager {
     });
   }
 
-  setupScreenCaptureAvailabilityWatcher() {
-    // Avoid screencast portal errors on Linux/Wayland by disabling periodic detection
-    if (process.platform === 'linux') {
-      logger.info('Skipping screen capture availability watcher on Linux to avoid portal screencast errors');
-      return;
-    }
-
-    if (this.screenCaptureAvailabilityWatcher) {
-      clearInterval(this.screenCaptureAvailabilityWatcher);
-    }
-
-    // This is only a capture availability probe. desktopCapturer.getSources()
-    // cannot tell whether another app is currently sharing the screen.
-    this.screenCaptureAvailabilityWatcher = setInterval(async () => {
-      await this.checkScreenCaptureAvailability();
-    }, 5000); // Check every 5 seconds instead of 1
-
-    logger.info('Screen capture availability watcher initialized');
-  }
-
-  async checkScreenCaptureAvailability() {
-    if (this.isCheckingScreenCaptureStatus) {
-      logger.debug('Skipping overlapping screen capture availability check');
-      return;
-    }
-
-    this.isCheckingScreenCaptureStatus = true;
-    const previousAvailability = this.screenCaptureStatus.available;
-    const checkedAt = new Date().toISOString();
-
-    try {
-      await desktopCapturer.getSources({
-        types: ['screen', 'window'],
-        thumbnailSize: { width: 1, height: 1 }
-      });
-
-      this.screenCaptureStatus = {
-        available: true,
-        lastError: null,
-        lastCheckedAt: checkedAt
-      };
-
-      if (previousAvailability === false) {
-        logger.info('Screen capture enumeration recovered');
-      }
-    } catch (error) {
-      this.screenCaptureStatus = {
-        available: false,
-        lastError: error.message,
-        lastCheckedAt: checkedAt
-      };
-
-      const logContext = {
-        error: error.message,
-        isScreenBeingShared: this.isScreenBeingShared
-      };
-
-      if (previousAvailability === false) {
-        logger.debug('Screen capture enumeration still unavailable', logContext);
-      } else {
-        logger.warn('Screen capture enumeration unavailable; leaving screen sharing mode unchanged', logContext);
-      }
-    } finally {
-      this.isCheckingScreenCaptureStatus = false;
-    }
-  }
-
-  startScreenSharingMode() {
-    if (!this.isScreenBeingShared) {
-      this.isScreenBeingShared = true;
-      this.wasVisibleBeforeSharing = this.isVisible;
-      this.handleScreenSharingStarted();
-    }
-  }
-
-  stopScreenSharingMode() {
-    if (this.isScreenBeingShared) {
-      this.isScreenBeingShared = false;
-      this.handleScreenSharingStopped();
-    }
-  }
-
-  handleScreenSharingStarted() {
-    logger.info('Screen sharing mode enabled - hiding windows');
-    
-    this.windows.forEach((window, type) => {
-      if (!window.isDestroyed()) {
-        window.hide();
-        window.setPosition(-10000, -10000);
-      }
-    });
-  }
-
-  handleScreenSharingStopped() {
-    logger.info('Screen sharing mode disabled - restoring windows');
-    
-    if (this.wasVisibleBeforeSharing) {
-      this.moveWindowsToActiveScreen();
-      this.showAllWindows();
-    }
-  }
-
   switchToWindow(windowType) {
     if (this.windows.has('chat') && this.windows.get('chat').isVisible()) {
       this.hideChatWindow();
@@ -1033,10 +634,6 @@ class WindowManager {
 
     if (!this.windowConfigs[windowType]) {
       logger.warn('Attempted to switch to unknown window type', { windowType });
-      return;
-    }
-
-    if (this.isScreenBeingShared) {
       return;
     }
 
@@ -1054,10 +651,6 @@ class WindowManager {
   }
 
   showAllWindows() {
-    if (this.isScreenBeingShared) {
-      return;
-    }
-
     this.windows.forEach((window, type) => {
       if (type !== 'llmResponse') { // Don't show LLM response unless it has content
         this.showOnCurrentDesktop(window);
@@ -1088,10 +681,6 @@ class WindowManager {
   }
 
   toggleVisibility() {
-    if (this.isScreenBeingShared) {
-      return this.isVisible;
-    }
-
     if (this.isVisible) {
       this.hideAllWindows();
     } else {
@@ -1126,147 +715,14 @@ class WindowManager {
 
   toggleInteraction() {
     this.setInteractive(!this.isInteractive);
-    
-    // Ensure all windows remain always-on-top after interaction mode change
-    this.enforceAlwaysOnTopForAllWindows();
-    
     return this.isInteractive;
-  }
-
-  // New method to enforce always-on-top for all windows
-  enforceAlwaysOnTopForAllWindows() {
-    this.windows.forEach((window, type) => {
-      if (!window.isDestroyed()) {
-        try {
-          if (process.platform === 'darwin') {
-            // Try multiple levels for macOS
-            window.setAlwaysOnTop(true, 'pop-up-menu', 1);
-            
-            setTimeout(() => {
-              if (!window.isDestroyed()) {
-                window.setAlwaysOnTop(true, 'floating', 1);
-              }
-            }, 100);
-            
-            setTimeout(() => {
-              if (!window.isDestroyed()) {
-                window.setAlwaysOnTop(true, 'screen-saver', 1);
-              }
-            }, 200);
-          } else {
-            // Windows and Linux
-            window.setAlwaysOnTop(true);
-            
-            // Additional enforcement after a short delay
-            setTimeout(() => {
-              if (!window.isDestroyed()) {
-                window.setAlwaysOnTop(true);
-              }
-            }, 100);
-          }
-        } catch (error) {
-          logger.warn('Error enforcing always-on-top', { 
-            type, 
-            error: error.message 
-          });
-          // Fallback to basic always-on-top
-          try {
-            window.setAlwaysOnTop(true);
-          } catch (fallbackError) {
-            logger.error('Fallback always-on-top failed', { 
-              type, 
-              error: fallbackError.message 
-            });
-          }
-        }
-      }
-    });
-    
-    logger.debug('Enforced always-on-top for all windows with aggressive strategy', {
-      platform: process.platform,
-      windowCount: this.windows.size
-    });
-  }
-
-  // Public method to manually enforce always-on-top for all windows
-  forceAlwaysOnTopForAllWindows() {
-    this.enforceAlwaysOnTopForAllWindows();
-    logger.info('Manually enforced always-on-top for all windows');
-  }
-
-  // Debug method to test and verify always-on-top functionality
-  testAlwaysOnTopForAllWindows() {
-    const results = {};
-    
-    this.windows.forEach((window, type) => {
-      if (!window.isDestroyed()) {
-        try {
-          const isAlwaysOnTop = window.isAlwaysOnTop();
-          
-          if (process.platform === 'darwin') {
-            // Test different levels on macOS
-            window.setAlwaysOnTop(true, 'screen-saver', 2);
-            setTimeout(() => {
-              if (!window.isDestroyed()) {
-                window.setAlwaysOnTop(true, 'pop-up-menu', 2);
-                setTimeout(() => {
-                  if (!window.isDestroyed()) {
-                    window.setAlwaysOnTop(true, 'floating', 2);
-                  }
-                }, 50);
-              }
-            }, 50);
-          } else {
-            // For other platforms
-            window.setAlwaysOnTop(true);
-            setTimeout(() => {
-              if (!window.isDestroyed()) {
-                window.setAlwaysOnTop(true);
-              }
-            }, 50);
-          }
-          
-          results[type] = {
-            success: true,
-            isAlwaysOnTop: isAlwaysOnTop,
-            isVisible: window.isVisible(),
-            isDestroyed: window.isDestroyed()
-          };
-          
-        } catch (error) {
-          results[type] = {
-            success: false,
-            error: error.message,
-            isDestroyed: window.isDestroyed()
-          };
-        }
-      } else {
-        results[type] = {
-          success: false,
-          error: 'Window is destroyed'
-        };
-      }
-    });
-    
-    logger.info('Always-on-top test results', { 
-      platform: process.platform,
-      results 
-    });
-    
-    return results;
   }
 
   showLLMResponse(content, metadata = {}) {
     logger.debug('showLLMResponse called', {
-      isScreenBeingShared: this.isScreenBeingShared,
       contentLength: content.length,
       skill: metadata.skill
     });
-
-    if (this.isScreenBeingShared) {
-      logger.warn('LLM response blocked due to screen sharing mode');
-      return;
-    }
 
     const llmWindow = this.windows.get('llmResponse');
     if (!llmWindow) {
@@ -1304,11 +760,6 @@ class WindowManager {
   }
 
   showLLMLoading() {
-    if (this.isScreenBeingShared) {
-      logger.warn('LLM loading blocked due to screen sharing mode');
-      return;
-    }
-
     const llmWindow = this.windows.get('llmResponse');
     if (llmWindow) {
       logger.debug('Showing LLM loading state');
@@ -1334,8 +785,6 @@ class WindowManager {
   }
 
   showSettings() {
-    if (this.isScreenBeingShared) return;
-
     const settingsWindow = this.windows.get('settings');
     if (settingsWindow) {
       this.showOnCurrentDesktop(settingsWindow);
@@ -1358,8 +807,6 @@ class WindowManager {
   }
 
   async showOnboarding() {
-    if (this.isScreenBeingShared) return null;
-
     let onboardingWindow = this.windows.get('onboarding');
     if (!onboardingWindow) {
       onboardingWindow = await this.createWindow('onboarding');
@@ -1396,7 +843,7 @@ class WindowManager {
 
   expandLLMWindow(contentMetrics = null) {
     const llmWindow = this.windows.get('llmResponse');
-    if (!llmWindow || this.isScreenBeingShared) return;
+    if (!llmWindow) return;
 
     const optimalSize = this.calculateOptimalWindowSize(contentMetrics);
     
@@ -1512,8 +959,6 @@ class WindowManager {
       activeWindow: this.activeWindow,
       isInteractive: this.isInteractive,
       isVisible: this.isVisible,
-      isScreenBeingShared: this.isScreenBeingShared,
-      screenCaptureStatus: { ...this.screenCaptureStatus }
     };
   }
 
@@ -1531,16 +976,6 @@ class WindowManager {
     if (this.screenWatcher) {
       clearInterval(this.screenWatcher);
       this.screenWatcher = null;
-    }
-    
-    if (this.desktopWatcher) {
-      clearInterval(this.desktopWatcher);
-      this.desktopWatcher = null;
-    }
-
-    if (this.screenCaptureAvailabilityWatcher) {
-      clearInterval(this.screenCaptureAvailabilityWatcher);
-      this.screenCaptureAvailabilityWatcher = null;
     }
     
     logger.info('All windows destroyed');
@@ -1571,9 +1006,6 @@ class WindowManager {
       this.trackActiveScreen();
     }, 2000);
 
-    // SIMPLIFIED desktop tracking
-    this.setupDesktopTracking();
-
     logger.info('Screen and desktop tracking initialized', {
       currentDisplay: this.currentDisplay.id,
       cursorPosition: cursorPoint
@@ -1587,8 +1019,6 @@ class WindowManager {
   }
 
   trackActiveScreen() {
-    if (this.isScreenBeingShared) return;
-
     const cursorPoint = screen.getCursorScreenPoint();
     const activeDisplay = screen.getDisplayNearestPoint(cursorPoint);
     
@@ -1604,7 +1034,7 @@ class WindowManager {
   }
 
   moveWindowsToActiveScreen() {
-    if (!this.currentDisplay || this.isScreenBeingShared) return;
+    if (!this.currentDisplay) return;
 
     const { x: displayX, y: displayY, width: displayWidth, height: displayHeight } = this.currentDisplay.workArea;
     
@@ -1663,13 +1093,6 @@ class WindowManager {
         
         window.setPosition(Math.round(newX), Math.round(newY));
         
-        // Ensure always-on-top is maintained after moving
-        if (process.platform === 'darwin') {
-          window.setAlwaysOnTop(true, 'screen-saver', 1);
-        } else {
-          window.setAlwaysOnTop(true);
-        }
-        
         // Ensure window appears on current desktop if it's visible
         if (window.isVisible()) {
           this.showOnCurrentDesktop(window);
@@ -1685,31 +1108,6 @@ class WindowManager {
     });
   }
 
-  setupDesktopTracking() {
-    // MUCH less aggressive desktop tracking
-    this.desktopWatcher = setInterval(() => {
-      this.trackDesktopChanges();
-    }, 10000); // Changed from 1500ms to 10000ms (10 seconds)
-
-    logger.info('Desktop tracking initialized');
-  }
-
-  trackDesktopChanges() {
-    if (this.isScreenBeingShared) return;
-
-    // Simplified tracking - just log changes
-    if (process.platform === 'darwin') {
-      const cursorPoint = screen.getCursorScreenPoint();
-      const currentSpaceSignature = `${cursorPoint.x}_${cursorPoint.y}`;
-      
-      if (this.lastActiveSpace && this.lastActiveSpace !== currentSpaceSignature) {
-        logger.debug('Desktop space might have changed');
-      }
-      
-      this.lastActiveSpace = currentSpaceSignature;
-    }
-  }
-
   // REMOVED all the aggressive enforcement methods that were causing flickering:
   // - handlePossibleSpaceChange()
   // - handleSpaceChange() 
@@ -1717,19 +1115,6 @@ class WindowManager {
   // - enforceWindowProperties()
   // - enforceAllWindowProperties()
   // - enforceAlwaysOnTop()
-
-  // Public methods for manual screen sharing control
-  enableScreenSharingMode() {
-    this.startScreenSharingMode();
-  }
-
-  disableScreenSharingMode() {
-    this.stopScreenSharingMode();
-  }
-
-  isInScreenSharingMode() {
-    return this.isScreenBeingShared;
-  }
 
   // Window binding management methods
   setWindowBinding(enabled) {
@@ -1792,18 +1177,18 @@ class WindowManager {
     }
   }
 
-  handleRecordingStarted() {
+  handleRecordingStarted(captureInfo = {}) {
     this.isRecording = true;
     this.showChatWindow();
     // Notify all windows about recording state
-    this.broadcastToAllWindows('recording-started');
+    this.broadcastToAllWindows('recording-started', captureInfo);
     logger.debug('Recording started, chat window shown');
   }
 
-  handleRecordingStopped() {
+  handleRecordingStopped(captureInfo = {}) {
     this.isRecording = false;
     // Notify all windows about recording state
-    this.broadcastToAllWindows('recording-stopped');
+    this.broadcastToAllWindows('recording-stopped', captureInfo);
     logger.debug('Recording stopped, chat window kept visible for the response');
   }
 

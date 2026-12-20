@@ -464,6 +464,17 @@
         background: rgba(255, 255, 255, 0.25);
         color: rgba(255, 255, 255, 1);
       }
+      .stop-button {
+        display: none;
+        background: rgba(239, 68, 68, 0.18);
+        border: 1px solid rgba(248, 113, 113, 0.35);
+        border-radius: 6px;
+        padding: 6px 10px;
+        color: #fecaca;
+        cursor: pointer;
+        -webkit-app-region: no-drag;
+      }
+      .stop-button.visible { display: inline-flex; align-items: center; }
       .status-message {
         text-align: center;
         color: rgba(255, 255, 255, 0.7);
@@ -707,6 +718,7 @@
           <button class="send-button" id="sendButton">
             <i class="fas fa-paper-plane"></i>
           </button>
+          <button class="stop-button" id="stopGenerationBtn" title="Stop the current answer"><i class="fas fa-stop"></i></button>
         </div>
       </div>
     </div>
@@ -728,6 +740,7 @@
       const recordingIndicator = document.getElementById('recordingIndicator');
       const messageInput = document.getElementById('messageInput');
       const sendButton = document.getElementById('sendButton');
+      const stopGenerationBtn = document.getElementById('stopGenerationBtn');
       const micButton = document.getElementById('micButton');
       const chatContainer = document.getElementById('chatContainer');
       const listeningIndicator = document.getElementById('listeningIndicator');
@@ -740,6 +753,13 @@
       let listeningStartTime = null;
       let listeningTimer = null;
       let speechAvailable = false;
+      let generationActive = false;
+
+      function setGenerationState(active) {
+        generationActive = !!active;
+        if (stopGenerationBtn) stopGenerationBtn.classList.toggle('visible', generationActive);
+        if (sendButton) sendButton.disabled = generationActive;
+      }
 
       // Chat persistence and deduplication
       const CHAT_HISTORY_KEY = 'opencluely_chat_history_v1';
@@ -1204,9 +1224,20 @@
         // Replace transcription LLM handler to store text + snippets
         whysperAPI.onTranscriptionLlmResponse((event, data) => {
           if (data && data.response) {
+            setGenerationState(false);
             try { hideThinkingIndicator(); } catch (_) {}
             renderAssistantResponse(data.response);
           }
+        });
+        whysperAPI.onTranscriptionLlmResponseStart?.(() => setGenerationState(true));
+        whysperAPI.onTranscriptionLlmResponseCancelled?.(() => {
+          setGenerationState(false);
+          try { hideThinkingIndicator(); } catch (_) {}
+        });
+        whysperAPI.onLlmError?.((_event, data) => {
+          setGenerationState(false);
+          try { hideThinkingIndicator(); } catch (_) {}
+          if (data?.error) addMessage(data.error, 'error');
         });
       }
 
@@ -1214,6 +1245,16 @@
       if (clearHistoryBtn) {
         clearHistoryBtn.addEventListener('click', () => clearChatHistory());
       }
+
+      stopGenerationBtn?.addEventListener('click', async () => {
+        try {
+          await whysperAPI?.cancelActiveGeneration?.();
+          addMessage('Response generation stopped.', 'system');
+        } finally {
+          setGenerationState(false);
+          try { hideThinkingIndicator(); } catch (_) {}
+        }
+      });
 
       if (micButton) {
         micButton.addEventListener('click', async () => {
@@ -1248,6 +1289,7 @@
           if (text) {
             addMessage(text, 'user');
             messageInput.value = '';
+            setGenerationState(true);
             
             // Show thinking indicator after user message
             setTimeout(() => {
@@ -1257,9 +1299,14 @@
             // Send to main process for session memory storage and LLM processing
             try {
               if (whysperAPI && whysperAPI.sendChatMessage) {
-                await whysperAPI.sendChatMessage(text);
+                const result = await whysperAPI.sendChatMessage(text);
+                if (result?.success === false) {
+                  setGenerationState(false);
+                  addMessage(result.error || 'The message could not be sent.', 'error');
+                }
               }
             } catch (error) {
+              setGenerationState(false);
               console.error('Failed to send chat message to main process:', error);
             }
           }
@@ -1287,13 +1334,19 @@
             if (text) {
               addMessage(text, 'user');
               messageInput.value = '';
+              setGenerationState(true);
               autoGrow(messageInput);
               setTimeout(() => { showThinkingIndicator(); }, 300);
               try {
                 if (whysperAPI && whysperAPI.sendChatMessage) {
-                  await whysperAPI.sendChatMessage(text);
+                  const result = await whysperAPI.sendChatMessage(text);
+                  if (result?.success === false) {
+                    setGenerationState(false);
+                    addMessage(result.error || 'The message could not be sent.', 'error');
+                  }
                 }
               } catch (error) {
+                setGenerationState(false);
                 console.error('Failed to send chat message to main process:', error);
               }
             }

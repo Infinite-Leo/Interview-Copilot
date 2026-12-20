@@ -6,7 +6,7 @@
  * everything via the electronAPI bridge exposed by preload.js:
  *
  *   1. Welcome
- *   2. Gemini API key entry + live connection test
+ *   2. ChatGPT account sign-in, model selection, and connection test
  *   3. Speech provider choice (Whisper / Azure / Skip)
  *   4. Whisper detect + (optional) install — only shown when whisper
  *   5. Star-the-repo prompt + summary
@@ -32,7 +32,7 @@
   }
 
   const screens = $$('.screen');
-  const stepperDots = $$('.step-dot');
+  const stepper = $('#stepper');
   const stepBadge = $('#stepBadge');
   const backBtn = $('#backBtn');
   const nextBtn = $('#nextBtn');
@@ -42,8 +42,8 @@
   // ── State ─────────────────────────────────────────────────────────
   const state = {
     step: 0,
-    geminiKey: '',
-    geminiConfigured: false, // a key already exists in .env from a prior run
+    accountConnected: false,
+    selectedModel: '',
     speechProvider: null, // 'whisper' | 'azure' | 'skip'
     azureKey: '',
     azureRegion: '',
@@ -56,19 +56,23 @@
     finished: false,
   };
 
-  // Screens are: welcome → apikey → speech → whisper? → finish
+  // Screens are: welcome → account → speech → whisper? → finish
   // The whisper screen is only visited if state.speechProvider === 'whisper'
-  const stepScreens = ['welcome', 'apikey', 'speech'];
+  const stepScreens = ['welcome', 'account', 'speech'];
 
   // ── Step rendering ────────────────────────────────────────────────
   function totalSteps() {
-    return stepScreens.length + (state.speechProvider === 'whisper' ? 1 : 0) + 1;
+    return stepScreens.length + (state.speechProvider === 'whisper' ? 2 : 0) + 1;
   }
 
   function refreshStepper() {
     const total = totalSteps();
     const current = state.step + 1;
     stepBadge.textContent = `Step ${current} of ${total}`;
+    if (stepper.children.length !== total) {
+      stepper.innerHTML = Array.from({ length: total }, () => '<div class="step-dot"></div>').join('');
+    }
+    const stepperDots = stepper.querySelectorAll('.step-dot');
     stepperDots.forEach((dot, i) => {
       dot.classList.remove('active', 'done');
       if (i < state.step) dot.classList.add('done');
@@ -116,7 +120,7 @@
 
   // Order depends on choices — e.g. whisper path inserts the install screen.
   function computeScreenOrder() {
-    const out = ['welcome', 'apikey', 'speech'];
+    const out = ['welcome', 'account', 'speech'];
     if (state.speechProvider === 'whisper') out.push('whisper');
     if (state.speechProvider === 'whisper') out.push('model-download');
     out.push('finish');
@@ -134,9 +138,8 @@
     switch (name) {
       case 'welcome':
         return true;
-      case 'apikey':
-        // A key already in .env is enough — don't force a re-entry.
-        return !!state.geminiKey.trim() || state.geminiConfigured;
+      case 'account':
+        return state.accountConnected && !!state.selectedModel;
       case 'speech':
         if (state.speechProvider === 'azure') {
           return !!state.azureKey.trim() && !!state.azureRegion.trim();
@@ -154,45 +157,108 @@
     }
   }
 
-  // ── Wire up: API key ──────────────────────────────────────────────
-  const geminiInput = $('#geminiKey');
-  const toggleVis = $('#toggleVis');
-  const keyStatus = $('#keyStatus');
+  // ── Wire up: ChatGPT account ──────────────────────────────────────
+  const accountStatus = $('#accountStatus');
+  const modelSelect = $('#chatGPTModel');
+  const connectAccountBtn = $('#connectAccountBtn');
+  const testAccountBtn = $('#testAccountBtn');
+  const disconnectAccountBtn = $('#disconnectAccountBtn');
 
-  function setKeyStatus(state_, text) {
-    keyStatus.className = `status-pill ${state_}`;
-    keyStatus.style.display = 'inline-flex';
-    const icon = keyStatus.querySelector('i');
-    const txt = keyStatus.querySelector('.text');
-    if (state_ === 'testing') {
-      icon.className = 'fas fa-circle-notch fa-spin';
-    } else if (state_ === 'success') {
-      icon.className = 'fas fa-check-circle';
-    } else if (state_ === 'error') {
-      icon.className = 'fas fa-circle-xmark';
-    } else {
-      icon.className = 'fas fa-circle-info';
-    }
-    txt.textContent = text;
+  function setAccountStatus(state_, text) {
+    accountStatus.className = `status-pill ${state_}`;
+    accountStatus.style.display = 'inline-flex';
+    const icon = accountStatus.querySelector('i');
+    icon.className = state_ === 'testing' ? 'fas fa-circle-notch fa-spin'
+      : state_ === 'success' ? 'fas fa-check-circle'
+        : state_ === 'error' ? 'fas fa-circle-xmark' : 'fas fa-circle-info';
+    accountStatus.querySelector('.text').textContent = text;
   }
 
-  geminiInput.addEventListener('input', () => {
-    state.geminiKey = geminiInput.value.trim();
-    if (!state.geminiKey) {
-      keyStatus.style.display = 'none';
-    } else if (keyStatus.classList.contains('success')) {
-      // Keep success state — they had a valid key, may be editing
-    } else {
-      setKeyStatus('idle', 'Key entered');
+  async function refreshChatGPTAccount() {
+    try {
+      const session = await window.electronAPI.getChatGPTSession();
+      state.accountConnected = session.status === 'connected' && session.sharing;
+      if (!state.accountConnected) {
+        state.selectedModel = '';
+        modelSelect.innerHTML = '<option value="">Sign in to load available models</option>';
+        const message = session.status === 'connected'
+          ? 'Enable ChatGPT usage sharing to continue'
+          : session.status === 'reauth_required'
+            ? (session.error?.message || 'Reconnect your ChatGPT account')
+            : session.status === 'connecting' ? 'Waiting for ChatGPT sign-in…' : 'Not connected';
+        setAccountStatus(session.status === 'connected' || session.status === 'reauth_required' ? 'error' : 'idle', message);
+        return;
+      }
+      const [models, settings] = await Promise.all([
+        window.electronAPI.listChatGPTModels(),
+        window.electronAPI.getSettings()
+      ]);
+      modelSelect.innerHTML = '<option value="">Select a model</option>';
+      models.forEach((model) => {
+        const option = document.createElement('option');
+        option.value = model.slug;
+        option.textContent = model.displayName || model.slug;
+        modelSelect.appendChild(option);
+      });
+      const savedModel = settings.chatGPTModel || '';
+      if (models.some((model) => model.slug === savedModel)) {
+        modelSelect.value = savedModel;
+        state.selectedModel = savedModel;
+      }
+      setAccountStatus('success', session.profileLabel ? `Connected · ${session.profileLabel}` : 'Connected');
+    } catch (error) {
+      state.accountConnected = false;
+      setAccountStatus('error', error.message || 'Could not load ChatGPT account');
+    }
+  }
+
+  connectAccountBtn.addEventListener('click', async () => {
+    setAccountStatus('testing', 'Waiting for ChatGPT sign-in');
+    connectAccountBtn.disabled = true;
+    try {
+      await window.electronAPI.signInToChatGPT();
+      await refreshChatGPTAccount();
+    } catch (error) {
+      setAccountStatus('error', error.message || 'Sign-in failed');
+    } finally {
+      connectAccountBtn.disabled = false;
     }
   });
 
-  toggleVis.addEventListener('click', () => {
-    const showing = geminiInput.type === 'text';
-    geminiInput.type = showing ? 'password' : 'text';
-    toggleVis.innerHTML = showing
-      ? '<i class="fas fa-eye"></i>'
-      : '<i class="fas fa-eye-slash"></i>';
+  modelSelect.addEventListener('change', async () => {
+    if (!modelSelect.value) return;
+    try {
+      const result = await window.electronAPI.selectChatGPTModel(modelSelect.value);
+      state.selectedModel = result.model;
+      setAccountStatus('success', 'Model selected');
+    } catch (error) {
+      state.selectedModel = '';
+      setAccountStatus('error', error.message || 'Could not select model');
+    }
+  });
+
+  testAccountBtn.addEventListener('click', async () => {
+    setAccountStatus('testing', 'Testing ChatGPT connection');
+    try {
+      const result = await window.electronAPI.testChatGPTConnection();
+      setAccountStatus(result.success ? 'success' : 'error', result.success
+        ? `Connected · ${result.model} · ${result.latency} ms`
+        : (result.error || 'Connection test failed'));
+    } catch (error) {
+      setAccountStatus('error', error.message || 'Connection test failed');
+    }
+  });
+
+  disconnectAccountBtn.addEventListener('click', async () => {
+    try {
+      await window.electronAPI.disconnectChatGPTAccount();
+      state.accountConnected = false;
+      state.selectedModel = '';
+      modelSelect.innerHTML = '<option value="">Sign in to load available models</option>';
+      setAccountStatus('idle', 'Disconnected');
+    } catch (error) {
+      setAccountStatus('error', error.message || 'Could not disconnect account');
+    }
   });
 
   // ── Wire up: Speech choices ───────────────────────────────────────
@@ -451,9 +517,9 @@
   function populateSummary() {
     const rows = [];
     rows.push({
-      label: '<i class="fas fa-key"></i> Gemini API',
-      value: (state.geminiKey || state.geminiConfigured) ? 'Configured' : 'Missing',
-      cls: (state.geminiKey || state.geminiConfigured) ? 'ok' : 'skip',
+      label: '<i class="fas fa-user-check"></i> ChatGPT account',
+      value: state.accountConnected && state.selectedModel ? `Connected · ${state.selectedModel}` : 'Not connected',
+      cls: state.accountConnected && state.selectedModel ? 'ok' : 'skip',
     });
     if (state.speechProvider === 'whisper') {
       rows.push({
@@ -514,18 +580,10 @@
     const name = currentScreenName();
     if (!canAdvance()) {
       // Lightly nudge the user
-      if (name === 'apikey') setKeyStatus('error', 'Enter a Gemini API key');
+      if (name === 'account') setAccountStatus('error', 'Sign in and select a ChatGPT model to continue');
       return;
     }
 
-    // Persist settings on speech selection (Azure path), since we
-    // already saved geminiKey on test; do it here too if user skipped
-    // testing.
-    if (name === 'apikey' && state.geminiKey && window.electronAPI) {
-      try {
-        await window.electronAPI.saveSettings({ geminiKey: state.geminiKey });
-      } catch (_) { /* surfaced elsewhere */ }
-    }
     if (name === 'speech' && window.electronAPI) {
       try {
         const payload = {
@@ -570,8 +628,19 @@
     // Finish: close onboarding
     if (name === 'finish') {
       try {
-        await window.electronAPI.completeFirstRun();
-      } catch (_) { /* ignore */ }
+        const result = await window.electronAPI.completeFirstRun();
+        if (!result?.success) {
+          state.step = orderScreenToStep('account');
+          showScreen('account');
+          setAccountStatus('error', result?.error || 'Complete account setup before continuing');
+          return;
+        }
+      } catch (error) {
+        state.step = orderScreenToStep('account');
+        showScreen('account');
+        setAccountStatus('error', error.message || 'Could not finish setup');
+        return;
+      }
       try {
         await window.electronAPI.closeOnboarding();
       } catch (_) { /* ignore */ }
@@ -655,18 +724,5 @@
   // ── Boot ──────────────────────────────────────────────────────────
   showScreen('welcome');
 
-  // Pre-populate Gemini key from existing .env (if any) so users with
-  // a partial config don't have to retype.
-  if (window.electronAPI && window.electronAPI.getFirstRunStatus) {
-    window.electronAPI.getFirstRunStatus().then((s) => {
-      if (s && s.geminiConfigured) {
-        // We can't read the key back (settings returns empty for keys),
-        // but we can mark status as success if the env file already has one
-        // and let the user advance without retyping it.
-        state.geminiConfigured = true;
-        setKeyStatus('success', 'Already configured — click Continue');
-        geminiInput.placeholder = '•••••••••••••••• (already set)';
-      }
-    }).catch(() => {});
-  }
+  refreshChatGPTAccount();
 })();

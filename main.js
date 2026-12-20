@@ -1,7 +1,11 @@
 const path = require("path");
 const fs = require("fs");
 const { fileURLToPath } = require("url");
-const { app, BrowserWindow, globalShortcut, session, ipcMain } = require("electron");
+const { app, BrowserWindow, globalShortcut, session, ipcMain, safeStorage, shell } = require("electron");
+
+// Set the product identity before Electron is ready so userData and safeStorage
+// use the same application identity on every launch.
+app.setName("OpenCluely");
 
 // ── Resolve a stable .env location ──
 // In packaged builds process.cwd() is unstable and frequently read-only
@@ -78,6 +82,15 @@ app.commandLine.appendSwitch("no-pings");
 const logger = require("./src/core/logger").createServiceLogger("MAIN");
 const config = require("./src/core/config");
 const FirstRunManager = require("./src/core/first-run");
+const { ChatGPTAccount } = require("./src/services/chatgpt-account.cjs");
+const { InterviewPreferencesStore } = require("./src/core/interview-preferences");
+const { AssistanceLifecycle, LIFECYCLE_STATES } = require("./src/core/assistance-lifecycle");
+const { registerCaptureIpcHandlers } = require("./src/core/capture-ipc");
+const { captureAndRecognize } = require("./src/core/capture-pipeline");
+const { PendingStopNotifications } = require("./src/core/pending-stop-notifications");
+const { storeTypedQuestion } = require("./src/core/typed-request");
+const { cancelResponse } = require("./src/core/response-cancellation");
+const { isLikelyInterviewQuestion, isDuplicateInterviewQuestion } = require("./src/services/interview-context");
 
 // ── Global crash guard ──
 // The speech path spawns external processes (Whisper CLI, and on macOS/Linux
@@ -101,6 +114,8 @@ process.on("unhandledRejection", (reason) => {
 // Services
 // Screen capture (image-based)
 const captureService = require("./src/services/capture.service");
+const OCRService = require("./src/services/ocr.service");
+const ocrService = new OCRService({ appRoot: app.getAppPath() });
 const speechService = require("./src/services/speech.service");
 const llmService = require("./src/services/llm.service");
 
@@ -116,6 +131,21 @@ class ApplicationController {
   // Default to C++ so language is enforced from first run
   this.codingLanguage = "cpp";
     this.speechAvailable = false;
+    this.chatGPTAccount = new ChatGPTAccount({ safeStorage, shell, app });
+    this.selectedChatGPTModel = process.env.CHATGPT_MODEL || null;
+    this.interviewPreferencesStore = new InterviewPreferencesStore(
+      path.join(app.getPath("userData"), "interview-preferences.json")
+    );
+    this.interviewPreferences = this.interviewPreferencesStore.load();
+    this.assistanceLifecycle = new AssistanceLifecycle();
+    this._pendingStopNotifications = new PendingStopNotifications();
+    this._activeStopPromise = null;
+    this._activeResponseToken = null;
+    this._activeResponseMessageId = null;
+    this._captureId = null;
+    this._lastAutoQuestion = '';
+    this._lastAutoQuestionAt = 0;
+    llmService.setInterviewPreferences(this.interviewPreferences);
 
     // Utterance coalescing: VAD emits a transcript per natural pause, but a
     // single spoken question can still arrive as a few fragments (mid-thought
@@ -126,9 +156,7 @@ class ApplicationController {
     this._utteranceDispatchInFlight = false;
     this._utteranceCoalesceMs = 800;
 
-    // First-run onboarding: detects missing .env / API key and triggers
-    // a settings-window prompt on first launch so users don't have to
-    // dig through docs to figure out they need a Gemini API key.
+    // First-run onboarding configures the ChatGPT account and speech provider.
     this.firstRunManager = new FirstRunManager({
       logger: logger,
       // .env and the sentinel both live in userData so they survive cwd
@@ -151,28 +179,7 @@ class ApplicationController {
       settings: { title: "Settings" },
     };
 
-    this.setupStealth();
     this.setupEventHandlers();
-  }
-
-  setupStealth() {
-    if (config.get("stealth.disguiseProcess")) {
-      process.title = config.get("app.processTitle");
-    }
-
-    // Set default stealth app name early
-    if (app && typeof app.setName === 'function') {
-      app.setName("Terminal ");
-    }
-    process.title = "Terminal ";
-
-    if (
-      process.platform === "darwin" &&
-      config.get("stealth.noAttachConsole")
-    ) {
-      process.env.ELECTRON_NO_ATTACH_CONSOLE = "1";
-      process.env.ELECTRON_NO_ASAR = "1";
-    }
   }
 
   setupEventHandlers() {
@@ -225,10 +232,6 @@ class ApplicationController {
     }
     this.starting = true;
 
-    // Force stealth mode IMMEDIATELY when app is ready
-    app.setName("Terminal ");
-    process.title = "Terminal ";
-
     logger.info("Application starting", {
       version: config.get("app.version"),
       environment: config.get("app.isDevelopment")
@@ -239,7 +242,12 @@ class ApplicationController {
 
     try {
       this.setupPermissions();
-      this.setupNetworkConfiguration();
+      try {
+        await this.chatGPTAccount.initialize();
+        llmService.setChatGPTAccount(this.chatGPTAccount, this.selectedChatGPTModel);
+      } catch (accountError) {
+        logger.warn("ChatGPT account service could not initialize", { error: accountError.message });
+      }
 
       // Small delay to ensure desktop/space detection is accurate
       await new Promise((resolve) => setTimeout(resolve, 200));
@@ -261,9 +269,6 @@ class ApplicationController {
 
       await windowManager.initializeWindows({ showMainWindow: !isFirstRun });
       this.setupGlobalShortcuts();
-
-      // Initialize default stealth mode with terminal icon
-      this.updateAppIcon("terminal");
 
       this.starting = false;
       this.isReady = true;
@@ -303,33 +308,6 @@ class ApplicationController {
       });
       app.quit();
     }
-  }
-
-  setupNetworkConfiguration() {
-    // Configure session to handle network requests better
-    const ses = session.defaultSession;
-    
-    // Allow HTTPS requests to Google APIs
-    ses.webRequest.onBeforeSendHeaders((details, callback) => {
-      if (details.url.includes('generativelanguage.googleapis.com')) {
-        const platformUA = process.platform === 'darwin'
-          ? 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.6261.156 Safari/537.36'
-          : 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.6261.156 Safari/537.36';
-        details.requestHeaders['User-Agent'] = platformUA;
-      }
-      callback({ requestHeaders: details.requestHeaders });
-    });
-    
-    // Handle certificate errors for Google APIs
-    ses.setCertificateVerifyProc((request, callback) => {
-      if (request.hostname === 'generativelanguage.googleapis.com') {
-        callback(0); // Trust Google's certificates
-      } else {
-        callback(-2); // Use default verification
-      }
-    });
-    
-    logger.debug('Network configuration applied for Gemini API');
   }
 
   setupPermissions() {
@@ -398,11 +376,6 @@ class ApplicationController {
       "CommandOrControl+,": () => windowManager.showSettings(),
       "Alt+A": () => windowManager.toggleInteraction(),
       "Alt+R": () => this.toggleSpeechRecognition(),
-      "CommandOrControl+Shift+T": () => windowManager.forceAlwaysOnTopForAllWindows(),
-      "CommandOrControl+Shift+Alt+T": () => {
-        const results = windowManager.testAlwaysOnTopForAllWindows();
-        logger.info('Always-on-top test triggered via shortcut', results);
-      },
       // Context-sensitive shortcuts based on interaction mode
       "CommandOrControl+Up": () => this.handleUpArrow(),
       "CommandOrControl+Down": () => this.handleDownArrow(),
@@ -417,19 +390,39 @@ class ApplicationController {
   }
 
   setupServiceEventHandlers() {
-    speechService.on("recording-started", () => {
-      windowManager.handleRecordingStarted();
+    speechService.on("recording-started", (captureInfo = {}) => {
+      const captureId = captureInfo.captureId;
+      if (!this.assistanceLifecycle.isCaptureCurrent(captureId)) {
+        speechService.stopRecording();
+        return;
+      }
+      this._captureId = captureId;
+      if (!captureInfo.rendererCapture) this.assistanceLifecycle.markCaptureActive(captureId);
+      windowManager.handleRecordingStarted(captureInfo);
+      this.broadcastLifecycleState();
     });
 
-    speechService.on("recording-stopped", () => {
-      windowManager.handleRecordingStopped();
+    speechService.on("recording-stopped", (captureInfo = {}) => {
+      const captureId = captureInfo.captureId;
+      if (this._pendingStopNotifications.consume(captureId)) {
+        return;
+      }
+      if (this.assistanceLifecycle.isCaptureCurrent(captureId)) {
+        this.stopAudioCapture(LIFECYCLE_STATES.STOPPED, { alreadyStopped: true });
+        return;
+      }
+      windowManager.handleRecordingStopped(captureInfo);
     });
 
-    speechService.on("transcription", (text) => {
-      this.handleTranscriptionFragment(text);
+    speechService.on("transcription", (text, captureInfo = {}) => {
+      if (!this.assistanceLifecycle.canAcceptTranscription(captureInfo.captureId)) return;
+      if (captureInfo.transcriptionGeneration != null &&
+          captureInfo.transcriptionGeneration !== speechService.transcriptionGeneration) return;
+      this.handleTranscriptionFragment(text, captureInfo.captureId);
     });
 
-    speechService.on("interim-transcription", (text) => {
+    speechService.on("interim-transcription", (text, captureInfo = {}) => {
+      if (!this.assistanceLifecycle.isCaptureCurrent(captureInfo.captureId)) return;
       BrowserWindow.getAllWindows().forEach((window) => {
         window.webContents.send("interim-transcription", { text });
       });
@@ -456,9 +449,70 @@ class ApplicationController {
   }
 
   setupIPCHandlers() {
-  ipcMain.handle("take-screenshot", () => this.triggerScreenshotOCR());
-  ipcMain.handle("list-displays", () => captureService.listDisplays());
-  ipcMain.handle("capture-area", (event, options) => captureService.captureAndProcess(options));
+    const requireTrustedAccountSender = (event) => {
+      try {
+        const senderUrl = event.senderFrame?.url || event.sender.getURL();
+        const senderPath = path.resolve(fileURLToPath(senderUrl));
+        const appRoot = path.resolve(__dirname) + path.sep;
+        if (!senderPath.startsWith(appRoot)) throw new Error('Untrusted IPC sender.');
+      } catch (_) {
+        throw new Error('Untrusted IPC sender.');
+      }
+    };
+
+    ipcMain.handle("get-chatgpt-session", async (event) => {
+      requireTrustedAccountSender(event);
+      return this.chatGPTAccount.getSession();
+    });
+    ipcMain.handle("sign-in-chatgpt", async (event) => {
+      requireTrustedAccountSender(event);
+      const sessionState = await this.chatGPTAccount.signIn();
+      return { status: sessionState.status, sharing: !!sessionState.sharing, profileLabel: sessionState.profileLabel || null, error: sessionState.error || null };
+    });
+    ipcMain.handle("cancel-chatgpt-sign-in", async (event) => {
+      requireTrustedAccountSender(event);
+      return this.chatGPTAccount.cancelSignIn();
+    });
+    ipcMain.handle("list-chatgpt-models", async (event) => {
+      requireTrustedAccountSender(event);
+      return this.chatGPTAccount.listModels();
+    });
+    ipcMain.handle("select-chatgpt-model", async (event, model) => {
+      requireTrustedAccountSender(event);
+      if (typeof model !== 'string' || !model.trim()) throw new Error('Select a valid model.');
+      const available = await this.chatGPTAccount.listModels();
+      if (!available.some((item) => item.slug === model)) throw new Error('The selected model is not available to this account.');
+      this.selectedChatGPTModel = model;
+      llmService.setModel(model);
+      this.persistEnvUpdates({ CHATGPT_MODEL: model });
+      return { success: true, model };
+    });
+    ipcMain.handle("test-chatgpt-connection", async (event) => {
+      requireTrustedAccountSender(event);
+      return this.chatGPTAccount.testConnection(this.selectedChatGPTModel);
+    });
+    ipcMain.handle("disconnect-chatgpt-account", async (event) => {
+      requireTrustedAccountSender(event);
+      const result = await this.chatGPTAccount.disconnect();
+      this.selectedChatGPTModel = null;
+      llmService.setChatGPTAccount(this.chatGPTAccount, null);
+      this.persistEnvUpdates({ CHATGPT_MODEL: "" });
+      return result;
+    });
+
+    registerCaptureIpcHandlers(ipcMain, {
+      lifecycle: this.assistanceLifecycle,
+      captureService,
+      triggerScreenshotOCR: () => this.triggerScreenshotOCR(),
+      requireTrustedSender: requireTrustedAccountSender
+    });
+    ipcMain.handle("list-displays", (event) => {
+      requireTrustedAccountSender(event);
+      if (!this.assistanceLifecycle.canStartOperation()) {
+        return { success: false, error: "Assistance is paused or stopping." };
+      }
+      return captureService.listDisplays();
+    });
     
     // Provide reliable clipboard write via main process
     ipcMain.handle("copy-to-clipboard", (event, text) => {
@@ -476,30 +530,61 @@ class ApplicationController {
       return speechService.isAvailable ? speechService.isAvailable() : false;
     });
 
-    ipcMain.handle("start-speech-recognition", () => {
-      speechService.startRecording();
-      return speechService.getStatus();
+    ipcMain.handle("start-speech-recognition", (event) => {
+      requireTrustedAccountSender(event);
+      return this.startAudioCapture();
     });
 
-    ipcMain.handle("stop-speech-recognition", () => {
-      speechService.stopRecording();
-      return speechService.getStatus();
+    ipcMain.handle("stop-speech-recognition", (event) => {
+      requireTrustedAccountSender(event);
+      return this.stopAudioCapture(LIFECYCLE_STATES.STOPPED);
+    });
+
+    ipcMain.handle("pause-assistance", (event) => {
+      requireTrustedAccountSender(event);
+      return this.pauseAssistance();
+    });
+    ipcMain.handle("resume-assistance", (event) => {
+      requireTrustedAccountSender(event);
+      return this.resumeAssistance();
+    });
+    ipcMain.handle("get-assistance-status", (event) => {
+      requireTrustedAccountSender(event);
+      return { ...this.assistanceLifecycle.snapshot(), paused: this.isAssistancePaused };
+    });
+    ipcMain.handle("cancel-active-generation", (event) => {
+      requireTrustedAccountSender(event);
+      return { cancelled: this.cancelActiveGeneration() };
+    });
+
+    ipcMain.handle("renderer-audio-capture-ready", (event, captureId) => {
+      requireTrustedAccountSender(event);
+      const accepted = this.assistanceLifecycle.markCaptureActive(captureId);
+      if (accepted) this.broadcastLifecycleState();
+      return { accepted, state: this.assistanceLifecycle.state };
+    });
+    ipcMain.handle("renderer-audio-capture-failed", (event, captureId, message) => {
+      requireTrustedAccountSender(event);
+      if (!this.assistanceLifecycle.isCaptureCurrent(captureId)) return { accepted: false };
+      logger.warn('Renderer microphone capture failed', { error: String(message || 'unknown error') });
+      this.stopAudioCapture(LIFECYCLE_STATES.STOPPED);
+      return { accepted: true };
     });
 
     // Raw PCM audio captured by the renderer's Web Audio API (Windows Whisper path)
     ipcMain.on("audio-chunk", (_event, data) => {
-      if (data && data.buffer) {
-        speechService.handleAudioChunkFromRenderer(Buffer.from(data.buffer));
+      if (data && data.buffer && this.assistanceLifecycle.isCaptureCurrent(data.captureId)) {
+        speechService.handleAudioChunkFromRenderer(Buffer.from(data.buffer), data.captureId);
       }
     });
 
     // Also handle direct send events for fallback
     ipcMain.on("start-speech-recognition", () => {
-      speechService.startRecording();
+      this.startAudioCapture();
     });
 
     ipcMain.on("stop-speech-recognition", () => {
-      speechService.stopRecording();
+      this.stopAudioCapture(LIFECYCLE_STATES.STOPPED);
     });
 
     ipcMain.on("chat-window-ready", () => {
@@ -607,19 +692,12 @@ class ApplicationController {
       return { success: true };
     });
 
-    ipcMain.handle("force-always-on-top", () => {
-      windowManager.forceAlwaysOnTopForAllWindows();
-      return { success: true };
-    });
-
-    ipcMain.handle("test-always-on-top", () => {
-      const results = windowManager.testAlwaysOnTopForAllWindows();
-      return { success: true, results };
-    });
-
     ipcMain.handle("send-chat-message", async (event, text) => {
+      requireTrustedAccountSender(event);
+      const accepted = storeTypedQuestion(this.assistanceLifecycle, text, (...args) => sessionManager.addUserInput(...args));
+      if (!accepted.success) return accepted;
+      text = accepted.text;
       // Add chat message to session memory
-      sessionManager.addUserInput(text, 'chat');
       logger.debug('Chat message added to session memory', { textLength: text.length });
 
       // Typed messages need the full skill pipeline (with history context),
@@ -629,7 +707,7 @@ class ApplicationController {
       (async () => {
         try {
           const sessionHistory = sessionManager.getOptimizedHistory();
-          await this.processWithLLM(text, sessionHistory);
+          await this.processWithLLM(text.trim(), sessionHistory);
         } catch (error) {
           logger.error("Failed to process chat message with LLM", {
             error: error.message,
@@ -650,15 +728,6 @@ class ApplicationController {
         logger.error('Failed to get skill prompt', { skillName, error: error.message });
         return null;
       }
-    });
-
-    ipcMain.handle("set-gemini-api-key", (event, apiKey) => {
-      llmService.updateApiKey(apiKey);
-      return llmService.getStats();
-    });
-
-    ipcMain.handle("get-gemini-status", () => {
-      return llmService.getStats();
     });
 
     // Window binding IPC handlers
@@ -687,30 +756,6 @@ class ApplicationController {
       return windowManager.getWindowBindingStatus();
     });
 
-    ipcMain.handle("test-gemini-connection", async () => {
-      return await llmService.testConnection();
-    });
-
-    ipcMain.handle("run-gemini-diagnostics", async () => {
-      try {
-        const connectivity = await llmService.checkNetworkConnectivity();
-        const apiTest = await llmService.testConnection();
-        
-        return {
-          success: true,
-          connectivity,
-          apiTest,
-          timestamp: new Date().toISOString()
-        };
-      } catch (error) {
-        return {
-          success: false,
-          error: error.message,
-          timestamp: new Date().toISOString()
-        };
-      }
-    });
-
     // Settings handlers
     ipcMain.handle("show-settings", () => {
       windowManager.showSettings();
@@ -731,8 +776,7 @@ class ApplicationController {
       return this.getSettings();
     });
 
-    // First-run onboarding status — renderer can query to know whether
-    // to show the welcome banner / prompt for API-key entry.
+    // First-run onboarding status — renderer can query whether setup is complete.
     ipcMain.handle("get-first-run-status", () => {
       try {
         return this.firstRunManager.getStatus();
@@ -744,6 +788,13 @@ class ApplicationController {
 
     ipcMain.handle("complete-first-run", async () => {
       try {
+        const accountSession = await this.chatGPTAccount.getSession();
+        if (accountSession.status !== 'connected' || !accountSession.sharing) {
+          return { success: false, error: 'Connect your ChatGPT account and enable usage sharing to continue.' };
+        }
+        if (!this.selectedChatGPTModel) {
+          return { success: false, error: 'Select a ChatGPT model before continuing.' };
+        }
         this.firstRunManager.markCompleted();
         this.isFirstRun = false;
         // Reinitialize speech service with the latest persisted settings
@@ -752,8 +803,7 @@ class ApplicationController {
         this.speechAvailable = speechService.isAvailable
           ? speechService.isAvailable()
           : false;
-        // Show the main overlay window now that onboarding is done
-        // and API keys are configured.
+        // Show the main window now that onboarding is done.
         await windowManager.showMainWindow();
         // Broadcast speech availability so the mic button appears
         const { BrowserWindow } = require("electron");
@@ -841,7 +891,12 @@ class ApplicationController {
     });
 
     ipcMain.handle("save-settings", (event, settings) => {
+      requireTrustedAccountSender(event);
       return this.saveSettings(settings);
+    });
+    ipcMain.handle("save-interview-preferences", (event, preferences) => {
+      requireTrustedAccountSender(event);
+      return this.saveInterviewPreferences(preferences);
     });
 
     ipcMain.handle("update-app-icon", (event, iconKey) => {
@@ -852,13 +907,6 @@ class ApplicationController {
       this.activeSkill = skill;
       windowManager.broadcastToAllWindows("skill-changed", { skill });
       return { success: true };
-    });
-
-    ipcMain.handle("restart-app-for-stealth", () => {
-      // Force restart the app to ensure stealth name changes take effect
-      const { app } = require("electron");
-      app.relaunch();
-      app.exit();
     });
 
     ipcMain.handle("close-window", (event) => {
@@ -919,7 +967,12 @@ class ApplicationController {
 
     // Handle save settings (synchronous)
     ipcMain.on("save-settings", (event, settings) => {
-      this.saveSettings(settings);
+      try {
+        requireTrustedAccountSender(event);
+        this.saveSettings(settings);
+      } catch (error) {
+        logger.warn('Blocked settings update from an untrusted renderer', { error: error.message });
+      }
     });
 
     // Handle update skill
@@ -945,6 +998,10 @@ class ApplicationController {
   }
 
   toggleSpeechRecognition() {
+    if (this.isAssistancePaused) {
+      logger.info('Audio start ignored because assistance is paused');
+      return;
+    }
     const isAvailable = typeof speechService.isAvailable === 'function' ? speechService.isAvailable() : !!speechService.getStatus?.().isInitialized;
     if (!isAvailable) {
       logger.warn("Speech recognition unavailable; toggle ignored");
@@ -955,22 +1012,205 @@ class ApplicationController {
       return;
     }
     const currentStatus = speechService.getStatus();
+    if (currentStatus.isStopping || currentStatus.isProcessingAudio) {
+      windowManager.broadcastToAllWindows('speech-status', {
+        status: 'Microphone is still stopping. Try again when processing finishes.',
+        available: this.speechAvailable
+      });
+      return;
+    }
     if (currentStatus.isRecording) {
-      try {
-        speechService.stopRecording();
-        logger.info("Speech recognition stopped via global shortcut");
-      } catch (error) {
-        logger.error("Error stopping speech recognition:", error);
-      }
+      this.stopAudioCapture(LIFECYCLE_STATES.STOPPED);
+      logger.info("Speech recognition stopped via global shortcut");
     } else {
       try {
-        speechService.startRecording();
+        this.startAudioCapture();
         windowManager.showChatWindow();
         logger.info("Speech recognition started via global shortcut");
       } catch (error) {
         logger.error("Error starting speech recognition:", error);
       }
     }
+  }
+
+  get isAssistancePaused() {
+    return this.assistanceLifecycle.state === LIFECYCLE_STATES.PAUSED;
+  }
+
+  broadcastLifecycleState() {
+    const status = this.assistanceLifecycle.snapshot();
+    windowManager.broadcastToAllWindows('assistance-status', {
+      ...status,
+      paused: status.state === LIFECYCLE_STATES.PAUSED
+    });
+  }
+
+  startAudioCapture() {
+    const currentSpeechStatus = speechService.getStatus();
+    if (currentSpeechStatus.isStopping || currentSpeechStatus.isProcessingAudio) {
+      const message = 'Microphone is still stopping. Try again when processing finishes.';
+      windowManager.broadcastToAllWindows('speech-status', { status: message, available: this.speechAvailable });
+      return { ...currentSpeechStatus, success: false, error: message, stopping: true, lifecycle: this.assistanceLifecycle.state };
+    }
+    const request = this.assistanceLifecycle.beginCapture();
+    if (!request.accepted) {
+      if (request.duplicate) return { ...speechService.getStatus(), duplicate: true, captureId: request.captureId };
+      throw new Error(request.reason === 'paused'
+        ? 'Assistance is paused. Resume it before starting audio.'
+        : 'Audio capture is stopping. Try again shortly.');
+    }
+    this._captureId = request.captureId;
+    try {
+      speechService.startRecording({ captureId: request.captureId });
+      const status = speechService.getStatus();
+      if (!status.isRecording && this.assistanceLifecycle.isCaptureCurrent(request.captureId)) {
+        this.stopAudioCapture(LIFECYCLE_STATES.STOPPED, { cancelCapture: true });
+      }
+      this.broadcastLifecycleState();
+      return { ...status, captureId: request.captureId, lifecycle: this.assistanceLifecycle.state };
+    } catch (error) {
+      this.stopAudioCapture(LIFECYCLE_STATES.STOPPED, { cancelCapture: true });
+      throw error;
+    }
+  }
+
+  stopAudioCapture(destination = LIFECYCLE_STATES.STOPPED, { alreadyStopped = false, cancelCapture = false } = {}) {
+    const captureId = this.assistanceLifecycle.captureId ?? this._captureId;
+    const acceptFinalTranscription = destination === LIFECYCLE_STATES.STOPPED && !cancelCapture;
+    const stopToken = this.assistanceLifecycle.beginStop(destination, { acceptFinalTranscription });
+    const isCancellation = cancelCapture || destination === LIFECYCLE_STATES.PAUSED;
+    if (this._activeStopPromise) {
+      if (isCancellation) {
+        if (captureId != null) speechService.cancelPendingTranscription?.(captureId);
+        const cancelled = llmService.cancelActiveRequests();
+        if (this._activeResponseToken) this.notifyActiveResponseCancelled();
+        this._activeResponseToken = null;
+        this._activeResponseMessageId = null;
+        if (cancelled > 0) windowManager.hideLLMResponse();
+      }
+      this.broadcastLifecycleState();
+      return this._activeStopPromise;
+    }
+
+    if (this._utteranceTimer) clearTimeout(this._utteranceTimer);
+    this._utteranceTimer = null;
+    this._utteranceDispatchInFlight = false;
+    this._utteranceDispatchSeq = (this._utteranceDispatchSeq || 0) + 1;
+    if (isCancellation) {
+      this._utteranceBuffer = '';
+    }
+    this.broadcastLifecycleState();
+
+    const cancelled = llmService.cancelActiveRequests();
+    if (this._activeResponseToken) this.notifyActiveResponseCancelled();
+    this._activeResponseToken = null;
+    this._activeResponseMessageId = null;
+    if (cancelled > 0) windowManager.hideLLMResponse();
+
+    const speechStatus = speechService.getStatus?.() || {};
+    const willRequestServiceStop = !alreadyStopped && speechStatus.isRecording;
+    const willReceiveServiceStop = !alreadyStopped && (speechStatus.isRecording || speechStatus.isStopping);
+    if (captureId != null) {
+      windowManager.handleRecordingStopped({ captureId });
+    }
+    if (willReceiveServiceStop && captureId != null) this._pendingStopNotifications.expect(captureId);
+
+    let serviceStop;
+    try {
+      if (willRequestServiceStop) {
+        serviceStop = speechService.stopRecording({ discardPendingTranscription: isCancellation });
+      } else if (!alreadyStopped && speechStatus.isStopping) {
+        if (isCancellation && captureId != null) speechService.cancelPendingTranscription?.(captureId);
+        serviceStop = speechService.waitForStop?.();
+      } else if (alreadyStopped) {
+        serviceStop = speechService.waitForStop?.();
+      }
+    } catch (error) {
+      serviceStop = Promise.reject(error);
+    }
+
+    const completion = Promise.resolve(serviceStop).catch((error) => {
+      logger.warn('Speech service stop failed', { error: error.message, captureId });
+    }).finally(() => {
+      if (captureId != null) this._pendingStopNotifications.clear(captureId);
+      this.assistanceLifecycle.finishStop(stopToken);
+      if (this._captureId === captureId) this._captureId = null;
+      this._activeStopPromise = null;
+      this.broadcastLifecycleState();
+      if (!isCancellation && this._utteranceBuffer.trim()) this.dispatchCoalescedUtterance();
+    });
+    const resultPromise = completion.then(() => ({
+      ...speechService.getStatus(),
+      lifecycle: this.assistanceLifecycle.state,
+      cancelled
+    }));
+    this._activeStopPromise = resultPromise;
+    return resultPromise;
+  }
+
+  cancelActiveGeneration() {
+    const activeResponse = this._activeResponseToken &&
+      this.assistanceLifecycle.isResponseCurrent(this._activeResponseToken);
+    const captureId = this._captureId;
+    if (activeResponse) {
+      if (captureId != null) speechService.cancelPendingTranscription?.(captureId);
+      if (this._utteranceTimer) clearTimeout(this._utteranceTimer);
+      this._utteranceTimer = null;
+      this._utteranceBuffer = '';
+      this._utteranceDispatchInFlight = false;
+      this._utteranceDispatchSeq = (this._utteranceDispatchSeq || 0) + 1;
+    }
+    const cancelled = cancelResponse({
+      active: !!activeResponse,
+      invalidate: () => this.assistanceLifecycle.invalidateResponses(),
+      cancelRequests: () => llmService.cancelActiveRequests(),
+      hideResponse: () => windowManager.hideLLMResponse(),
+      notifyCancelled: () => this.notifyActiveResponseCancelled()
+    });
+    this._activeResponseToken = null;
+    this._activeResponseMessageId = null;
+    return cancelled;
+  }
+
+  notifyActiveResponseCancelled() {
+    if (!this._activeResponseMessageId) return;
+    windowManager.broadcastToAllWindows('transcription-llm-response-cancelled', {
+      messageId: this._activeResponseMessageId
+    });
+  }
+
+  beginResponseGeneration(captureId = null) {
+    const token = this.assistanceLifecycle.beginResponse(captureId);
+    if (token) {
+      llmService.cancelActiveRequests();
+      this._activeResponseToken = token;
+      this._activeResponseMessageId = null;
+    }
+    return token;
+  }
+
+  finishResponseGeneration(token) {
+    if (this._activeResponseToken === token) {
+      this._activeResponseToken = null;
+      this._activeResponseMessageId = null;
+    }
+  }
+
+  async pauseAssistance() {
+    if (this.isAssistancePaused) return { success: true, paused: true, state: LIFECYCLE_STATES.PAUSED, cancelled: 0 };
+    const result = await this.stopAudioCapture(LIFECYCLE_STATES.PAUSED, { cancelCapture: true });
+    logger.info('Assistance paused; capture stopped and active requests cancelled', { cancelled: result.cancelled });
+    return { success: true, paused: true, state: LIFECYCLE_STATES.PAUSED, cancelled: result.cancelled };
+  }
+
+  resumeAssistance() {
+    if (this.assistanceLifecycle.state === LIFECYCLE_STATES.STOPPING) {
+      return { success: false, paused: false, state: LIFECYCLE_STATES.STOPPING, error: 'Microphone is still stopping. Try resuming again shortly.' };
+    }
+    const resumed = this.assistanceLifecycle.resume();
+    this.broadcastLifecycleState();
+    logger.info('Assistance resumed; audio remains stopped until explicitly started');
+    return { success: resumed, paused: false, state: this.assistanceLifecycle.state };
   }
 
   clearSessionMemory() {
@@ -1068,66 +1308,67 @@ class ApplicationController {
   async triggerScreenshotOCR() {
     if (!this.isReady) {
       logger.warn("Screenshot requested before application ready");
-      return;
+      return { success: false, error: "Application is not ready." };
     }
-
     const startTime = Date.now();
+    const operation = await this.assistanceLifecycle.runOperation(async ({ token, isCurrent }) => {
+      const responseToken = this.beginResponseGeneration();
+      if (!responseToken) return { cancelled: true };
+      const isGenerationCurrent = () => isCurrent() && this.assistanceLifecycle.isResponseCurrent(responseToken);
+      let messageId = null;
+      try {
+        windowManager.showLLMLoading();
+        const captured = await captureAndRecognize(
+          { isCurrent: isGenerationCurrent },
+          () => captureService.captureAndProcess(),
+          (imageBuffer) => ocrService.recognizeImage(imageBuffer)
+        );
+        if (captured.cancelled) return { cancelled: true };
+        const { ocr } = captured;
+        if (!isGenerationCurrent()) return { cancelled: true };
+        windowManager.broadcastToAllWindows("screen-context-status", {
+          status: "text-extracted", engine: ocr.engine, characters: ocr.text.length
+        });
 
-    try {
-      windowManager.showLLMLoading();
-
-  const capture = await captureService.captureAndProcess();
-
-      if (!capture.imageBuffer || !capture.imageBuffer.length) {
-        windowManager.hideLLMResponse();
-        this.broadcastOCRError("Failed to capture screenshot image");
-        return;
-      }
-
-      // Use image directly with LLM and active skill; do not send chat messages here
-      const sessionHistory = sessionManager.getOptimizedHistory();
-
-      const skillsRequiringProgrammingLanguage = ['dsa'];
-      const needsProgrammingLanguage = skillsRequiringProgrammingLanguage.includes(this.activeSkill);
-
-      this._responseSeq = (this._responseSeq || 0) + 1;
-      const messageId = `img-${Date.now()}-${this._responseSeq}`;
-      windowManager.broadcastToAllWindows("transcription-llm-response-start", {
-        messageId,
-        skill: this.activeSkill
-      });
-
-      const llmResult = await llmService.processImageWithSkillStream(
-        capture.imageBuffer,
-        capture.mimeType || 'image/png',
-        this.activeSkill,
-        sessionHistory.recent,
-        needsProgrammingLanguage ? this.codingLanguage : null,
-        (delta) => {
-          windowManager.broadcastToAllWindows("transcription-llm-response-chunk", {
-            messageId,
-            delta
-          });
+        const sessionHistory = sessionManager.getOptimizedHistory();
+        this._responseSeq = (this._responseSeq || 0) + 1;
+        messageId = `screen-${Date.now()}-${this._responseSeq}`;
+        this._activeResponseMessageId = messageId;
+        windowManager.broadcastToAllWindows("transcription-llm-response-start", { messageId, skill: this.activeSkill });
+        const screenText = ocr.text.slice(0, 16000);
+        const screenQuestion = `Use this user-requested screen capture as context. Explain or answer what is relevant to an interview. Do not claim details that are not visible.\n\nExtracted screen text:\n${screenText}`;
+        sessionManager.addUserInput(`[Screen context attached]\n${screenText}`, { source: "screen-ocr" });
+        const llmResult = await llmService.processInterviewResponseStream(
+          screenQuestion, this.activeSkill, sessionHistory.recent,
+          this.activeSkill === "dsa" ? this.codingLanguage : null,
+          (delta) => {
+            if (isCurrent() && this.assistanceLifecycle.isResponseCurrent(responseToken)) {
+              windowManager.broadcastToAllWindows("transcription-llm-response-chunk", { messageId, delta });
+            }
+          }
+        );
+        if (!isCurrent() || !this.assistanceLifecycle.isResponseCurrent(responseToken)) return { cancelled: true };
+        llmResult.metadata = { ...llmResult.metadata, messageId };
+        sessionManager.addModelResponse(llmResult.response, {
+          skill: this.activeSkill, processingTime: llmResult.metadata.processingTime,
+          usedFallback: llmResult.metadata.usedFallback, isScreenContext: true, ocrEngine: ocr.engine
+        });
+        this.broadcastTranscriptionLLMResponse(llmResult);
+        windowManager.showLLMResponse(llmResult.response, {
+          skill: this.activeSkill, processingTime: llmResult.metadata.processingTime,
+          usedFallback: llmResult.metadata.usedFallback, isScreenContext: true, ocrEngine: ocr.engine
+        });
+        return { success: true, engine: ocr.engine };
+      } catch (error) {
+        if (!isCurrent() || (responseToken && !this.assistanceLifecycle.isResponseCurrent(responseToken)) || error?.code === 'cancelled') {
+          if (messageId) windowManager.broadcastToAllWindows('transcription-llm-response-cancelled', { messageId });
+          return { cancelled: true };
         }
-      );
-      llmResult.metadata = { ...llmResult.metadata, messageId };
-
-      sessionManager.addModelResponse(llmResult.response, {
-        skill: this.activeSkill,
-        processingTime: llmResult.metadata.processingTime,
-        usedFallback: llmResult.metadata.usedFallback,
-        isImageAnalysis: true
-      });
-
-      this.broadcastTranscriptionLLMResponse(llmResult);
-
-      windowManager.showLLMResponse(llmResult.response, {
-        skill: this.activeSkill,
-        processingTime: llmResult.metadata.processingTime,
-        usedFallback: llmResult.metadata.usedFallback,
-        isImageAnalysis: true
-      });
-    } catch (error) {
+        throw error;
+      } finally {
+        this.finishResponseGeneration(responseToken);
+      }
+    }).catch((error) => {
       logger.error("Screenshot OCR process failed", {
         error: error.message,
         duration: Date.now() - startTime,
@@ -1144,38 +1385,49 @@ class ApplicationController {
           error: error.message
         }
       });
+      return { success: false, error: error.message };
+    });
+    if (operation.status !== 'completed' || operation.value?.cancelled) {
+      return { success: false, cancelled: true };
     }
+    return operation.value;
   }
 
   async processWithLLM(text, sessionHistory) {
+    let messageId = null;
+    let responseToken = null;
     try {
-      // Add user input to session memory
-      sessionManager.addUserInput(text, 'llm_input');
+      if (!this.assistanceLifecycle.canStartOperation()) return;
+      responseToken = this.beginResponseGeneration();
+      if (!responseToken) return;
 
       // Check if current skill needs programming language context
       const skillsRequiringProgrammingLanguage = ['dsa'];
       const needsProgrammingLanguage = skillsRequiringProgrammingLanguage.includes(this.activeSkill);
 
       this._responseSeq = (this._responseSeq || 0) + 1;
-      const messageId = `chat-${Date.now()}-${this._responseSeq}`;
+      messageId = `chat-${Date.now()}-${this._responseSeq}`;
+      this._activeResponseMessageId = messageId;
       windowManager.broadcastToAllWindows("transcription-llm-response-start", {
         messageId,
         skill: this.activeSkill
       });
       windowManager.showLLMLoading();
 
-      const llmResult = await llmService.processTextWithSkillStream(
+      const llmResult = await llmService.processInterviewResponseStream(
         text,
         this.activeSkill,
         sessionHistory.recent,
         needsProgrammingLanguage ? this.codingLanguage : null,
         (delta) => {
+          if (!this.assistanceLifecycle.isResponseCurrent(responseToken)) return;
           windowManager.broadcastToAllWindows("transcription-llm-response-chunk", {
             messageId,
             delta
           });
         }
       );
+      if (!this.assistanceLifecycle.isResponseCurrent(responseToken)) return;
       llmResult.metadata = { ...llmResult.metadata, messageId };
 
       logger.info("LLM processing completed, showing response", {
@@ -1201,6 +1453,12 @@ class ApplicationController {
         usedFallback: llmResult.metadata.usedFallback,
       });
     } catch (error) {
+      const responseIsCurrent = this.assistanceLifecycle.isResponseCurrent(responseToken);
+      if (!responseIsCurrent || error?.code === 'cancelled') {
+        if (messageId) windowManager.broadcastToAllWindows('transcription-llm-response-cancelled', { messageId });
+        if (responseIsCurrent) windowManager.hideLLMResponse();
+        return;
+      }
       logger.error("LLM processing failed", {
         error: error.message,
         skill: this.activeSkill,
@@ -1218,6 +1476,8 @@ class ApplicationController {
       });
 
       this.broadcastLLMError(error.message);
+    } finally {
+      this.finishResponseGeneration(responseToken);
     }
   }
 
@@ -1227,19 +1487,19 @@ class ApplicationController {
    * asked once the speaker has actually paused — this is what stops one spoken
    * line from producing two separate, slow answers.
    */
-  handleTranscriptionFragment(text) {
+  handleTranscriptionFragment(text, captureId = this._captureId) {
     const fragment = (text || "").trim();
-    if (!fragment) {
+    if (!fragment || !this.assistanceLifecycle.canAcceptTranscription(captureId)) {
       return;
     }
 
     // Route speech UI events according to the user's response-target setting.
-    sessionManager.addUserInput(fragment, 'speech');
     this.sendToVoiceResponseWindows("transcription-received", { text: fragment });
 
     this._utteranceBuffer = this._utteranceBuffer
       ? `${this._utteranceBuffer} ${fragment}`
       : fragment;
+    this._utteranceCaptureId = captureId;
 
     if (this._utteranceTimer) {
       clearTimeout(this._utteranceTimer);
@@ -1248,7 +1508,7 @@ class ApplicationController {
 
     // Manual capture emits one complete transcript after the user presses stop,
     // so no debounce/coalescing delay is needed.
-    if (speechService.isManualCaptureMode()) {
+    if (speechService.isManualCaptureMode() || this.assistanceLifecycle.state === LIFECYCLE_STATES.STOPPING) {
       this.dispatchCoalescedUtterance();
       return;
     }
@@ -1274,17 +1534,22 @@ class ApplicationController {
     }
     this._utteranceBuffer = "";
     this._utteranceDispatchInFlight = true;
+    const captureId = this._utteranceCaptureId;
+    const dispatchId = (this._utteranceDispatchSeq || 0) + 1;
+    this._utteranceDispatchSeq = dispatchId;
 
     try {
+      if (!this.assistanceLifecycle.canAcceptTranscription(captureId)) return;
+      sessionManager.addUserInput(combined, 'speech');
       const sessionHistory = sessionManager.getOptimizedHistory();
-      await this.processTranscriptionWithLLM(combined, sessionHistory);
+      await this.processTranscriptionWithLLM(combined, sessionHistory, captureId);
     } catch (error) {
       logger.error("Failed to process transcription with LLM", {
         error: error.message,
         text: combined.substring(0, 100)
       });
     } finally {
-      this._utteranceDispatchInFlight = false;
+      if (this._utteranceDispatchSeq === dispatchId) this._utteranceDispatchInFlight = false;
       // Anything that arrived while we were busy gets answered now.
       if (this._utteranceBuffer.trim()) {
         this.dispatchCoalescedUtterance();
@@ -1292,11 +1557,12 @@ class ApplicationController {
     }
   }
 
-  async processTranscriptionWithLLM(text, sessionHistory) {
+  async processTranscriptionWithLLM(text, sessionHistory, captureId = this._captureId) {
     // Hoisted so the catch block can tie a fallback answer to the same UI
     // bubble the streaming start event created; otherwise a total failure
     // leaves an empty streamed bubble stranded next to the fallback message.
     let messageId = null;
+    let responseToken = null;
     try {
       // Validate input text
       if (!text || typeof text !== 'string' || text.trim().length === 0) {
@@ -1315,6 +1581,25 @@ class ApplicationController {
         return;
       }
 
+      if (!this.assistanceLifecycle.canAcceptTranscription(captureId)) return;
+      const hasPriorContext = Array.isArray(sessionHistory?.recent) && sessionHistory.recent.length > 1;
+      if (!isLikelyInterviewQuestion(cleanText, hasPriorContext)) {
+        logger.debug('Speech transcript retained as context; no interview question detected', {
+          length: cleanText.length,
+          hasPriorContext
+        });
+        return;
+      }
+      const questionAt = Date.now();
+      if (isDuplicateInterviewQuestion(cleanText, this._lastAutoQuestion, questionAt - this._lastAutoQuestionAt)) {
+        logger.debug('Duplicate interview question suppressed', { length: cleanText.length });
+        return;
+      }
+      this._lastAutoQuestion = cleanText;
+      this._lastAutoQuestionAt = questionAt;
+      responseToken = this.beginResponseGeneration(captureId);
+      if (!responseToken || !this.assistanceLifecycle.canAcceptTranscription(captureId)) return;
+
       logger.info("Processing transcription with intelligent LLM response", {
         skill: this.activeSkill,
         textLength: cleanText.length,
@@ -1330,6 +1615,7 @@ class ApplicationController {
       // the UI never duplicates or interleaves concurrent responses.
       this._responseSeq = (this._responseSeq || 0) + 1;
       messageId = `tr-${Date.now()}-${this._responseSeq}`;
+      this._activeResponseMessageId = messageId;
       this.sendToVoiceResponseWindows("transcription-llm-response-start", {
         messageId,
         skill: this.activeSkill
@@ -1343,12 +1629,14 @@ class ApplicationController {
         sessionHistory.recent,
         needsProgrammingLanguage ? this.codingLanguage : null,
         (delta) => {
+          if (!this.assistanceLifecycle.isResponseCurrent(responseToken)) return;
           this.sendToVoiceResponseWindows("transcription-llm-response-chunk", {
             messageId,
             delta
           });
         }
       );
+      if (!this.assistanceLifecycle.isResponseCurrent(responseToken)) return;
       llmResult.metadata = { ...llmResult.metadata, messageId };
 
       // Add LLM response to session memory
@@ -1377,6 +1665,12 @@ class ApplicationController {
       });
 
     } catch (error) {
+      const responseIsCurrent = this.assistanceLifecycle.isResponseCurrent(responseToken);
+      if (!responseIsCurrent || error?.code === 'cancelled') {
+        if (messageId) this.sendToVoiceResponseWindows('transcription-llm-response-cancelled', { messageId });
+        if (responseIsCurrent && this.shouldShowVoiceOverlay()) windowManager.hideLLMResponse();
+        return;
+      }
       logger.error("Transcription LLM processing failed", {
         error: error.message,
         errorStack: error.stack,
@@ -1430,6 +1724,8 @@ class ApplicationController {
           }
         });
       }
+    } finally {
+      this.finishResponseGeneration(responseToken);
     }
   }
 
@@ -1559,6 +1855,8 @@ class ApplicationController {
   }
 
   onWillQuit() {
+    this.stopAudioCapture(LIFECYCLE_STATES.STOPPED, { cancelCapture: true })
+      .catch((error) => logger.warn('Capture shutdown did not finish cleanly', { error: error.message }));
     globalShortcut.unregisterAll();
     speechService.shutdown();
     windowManager.destroyAllWindows();
@@ -1596,7 +1894,7 @@ class ApplicationController {
       windowGap: windowManager.windowGap,
 
       speechProvider: speechService.provider || "whisper",
-      azureKey: process.env.AZURE_SPEECH_KEY || "",
+      azureKeyConfigured: !!process.env.AZURE_SPEECH_KEY,
       azureRegion: process.env.AZURE_SPEECH_REGION || "",
       whisperCommand: process.env.WHISPER_COMMAND || "",
       whisperModel: process.env.WHISPER_MODEL || "small",
@@ -1606,11 +1904,28 @@ class ApplicationController {
         (process.env.WHISPER_MANUAL_CAPTURE === "true" ? "manual" : "vad"),
       whisperResponseTarget: process.env.WHISPER_RESPONSE_TARGET || "both",
       whisperSegmentMs: process.env.WHISPER_SEGMENT_MS || "4000",
-      geminiKey: process.env.GEMINI_API_KEY || "",
+      chatGPTModel: this.selectedChatGPTModel || "",
+      interviewMode: this.interviewPreferences.interviewMode,
+      responseLength: this.interviewPreferences.responseLength,
+      candidateProfile: this.interviewPreferences.candidateProfile,
+      assistancePaused: this.isAssistancePaused,
 
       azureConfigured: !!process.env.AZURE_SPEECH_KEY && !!process.env.AZURE_SPEECH_REGION,
       speechAvailable: this.speechAvailable
     };
+  }
+
+  saveInterviewPreferences(preferences) {
+    try {
+      this.interviewPreferences = this.interviewPreferencesStore.save(preferences);
+      llmService.setInterviewPreferences(this.interviewPreferences);
+      windowManager.broadcastToAllWindows('interview-preferences-updated', this.interviewPreferences);
+      logger.info('Interview preferences saved', { keys: Object.keys(preferences || {}) });
+      return { success: true, preferences: this.interviewPreferences };
+    } catch (error) {
+      logger.warn('Interview preferences could not be saved', { error: error.message });
+      return { success: false, error: error.message };
+    }
   }
 
   saveSettings(settings) {
@@ -1640,7 +1955,7 @@ class ApplicationController {
         if (Number.isFinite(gap)) windowManager.setWindowGap(gap);
       }
 
-      // ── Persist provider / API-key fields back to .env ──
+      // ── Persist provider settings back to .env ──
       // The settings UI is now the source of truth for these values.
       // Writing to .env ensures they survive app restarts and are picked
       // up the next time the app boots.
@@ -1675,9 +1990,6 @@ class ApplicationController {
       if (settings.whisperSegmentMs !== undefined) {
         envUpdates.WHISPER_SEGMENT_MS = String(settings.whisperSegmentMs);
       }
-      if (settings.geminiKey !== undefined) {
-        envUpdates.GEMINI_API_KEY = settings.geminiKey;
-      }
 
       // Capture the previous whisper command BEFORE persisting — persistEnvUpdates
       // mutates process.env in place, so comparing afterwards would always read
@@ -1686,22 +1998,6 @@ class ApplicationController {
       const prevWhisperCommand = process.env.WHISPER_COMMAND || '';
 
       const persistedKeys = this.persistEnvUpdates(envUpdates);
-
-      // If the Gemini key was just saved, reinitialize the LLM service
-      // so the new client picks up the key. Without this, the test-
-      // connection button in the onboarding wizard fails with
-      // "Service not initialized" because the client was first created
-      // at app startup, before any key was set.
-      if (settings.geminiKey !== undefined && envUpdates.GEMINI_API_KEY !== undefined) {
-        try {
-          llmService.initializeClient();
-          logger.info("LLM service reinitialized after Gemini key update");
-        } catch (e) {
-          logger.warn("Failed to reinitialize LLM service after Gemini key update", {
-            error: e.message
-          });
-        }
-      }
 
       // Reinitialize speech service when provider OR whisper command
       // changes. Without the second check, the install flow (which
@@ -1740,7 +2036,7 @@ class ApplicationController {
       }
 
       logger.info("Settings saved successfully", {
-        ...settings,
+        settingKeys: Object.keys(settings),
         persistedEnvKeys: persistedKeys
       });
       return { success: true, persistedEnvKeys: persistedKeys };
@@ -1751,9 +2047,7 @@ class ApplicationController {
   }
 
   persistSettings(settings) {
-    // You can extend this to save to a file or database
-    // For now, we'll just keep them in memory
-    logger.debug("Settings persisted", settings);
+    logger.debug("Settings persisted", { keys: Object.keys(settings || {}) });
   }
 
   /**
@@ -1844,15 +2138,7 @@ class ApplicationController {
         settings: "assests/icons/settings.png",
       };
 
-      // App name mapping for stealth mode
-      const appNames = {
-        terminal: "Terminal ",
-        activity: "Activity Monitor ",
-        settings: "System Settings ",
-      };
-
       const iconPath = iconPaths[iconKey];
-      const appName = appNames[iconKey];
 
       if (!iconPath) {
         logger.error("Invalid icon key", { iconKey });
@@ -1891,12 +2177,8 @@ class ApplicationController {
         });
       }
 
-      // Update app name for stealth mode
-      this.updateAppName(appName, iconKey);
-
-      logger.info("App icon and name updated successfully", {
+      logger.info("App icon updated successfully", {
         iconKey,
-        appName,
         iconPath: fullIconPath,
         platform: process.platform,
         fileExists: fs.existsSync(fullIconPath),
@@ -1913,71 +2195,6 @@ class ApplicationController {
     }
   }
 
-  updateAppName(appName, iconKey) {
-    try {
-      const { app } = require("electron");
-
-      // Force update process title for Activity Monitor stealth - CRITICAL
-      process.title = appName;
-
-      // Set app name in dock (macOS) - this affects the dock and Activity Monitor
-      if (process.platform === "darwin") {
-        // Multiple attempts to ensure the name sticks
-        app.setName(appName);
-
-        // Clear dock badge and reset
-        if (app.dock) {
-          app.dock.setBadge("");
-          // Force dock refresh
-          setTimeout(() => {
-            app.dock.setIcon(
-              require("path").resolve(__dirname, `assests/icons/${iconKey}.png`)
-            );
-          }, 50);
-        }
-      }
-
-      // Set app user model ID for Windows taskbar grouping (Windows only)
-      if (process.platform === "win32") {
-        app.setAppUserModelId(`${appName.trim()}-${iconKey}`);
-      }
-
-      // Update all window titles to match the new app name
-      const windows = windowManager.windows;
-      windows.forEach((window, type) => {
-        if (window && !window.isDestroyed()) {
-          // Use stealth name for all windows
-          const stealthTitle = appName.trim();
-          window.setTitle(stealthTitle);
-        }
-      });
-
-      // Multiple force refreshes with increasing delays
-      const refreshTimes = [50, 100, 200, 500];
-      refreshTimes.forEach((delay) => {
-        setTimeout(() => {
-          process.title = appName;
-          if (process.platform === "darwin") {
-            app.setName(appName);
-            // Force update bundle display name
-            if (app.getName() !== appName) {
-              app.setName(appName);
-            }
-          }
-        }, delay);
-      });
-
-      logger.info("App name updated for stealth mode", {
-        appName,
-        processTitle: process.title,
-        appGetName: app.getName(),
-        iconKey,
-        platform: process.platform,
-      });
-    } catch (error) {
-      logger.error("Failed to update app name", { error: error.message });
-    }
-  }
 }
 
 const gotSingleInstanceLock = app.requestSingleInstanceLock();

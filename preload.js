@@ -9,7 +9,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Speech recognition
   startSpeechRecognition: () => ipcRenderer.invoke('start-speech-recognition'),
   stopSpeechRecognition: () => ipcRenderer.invoke('stop-speech-recognition'),
-  sendAudioChunk: (buffer) => ipcRenderer.send('audio-chunk', { buffer }),
+  pauseAssistance: () => ipcRenderer.invoke('pause-assistance'),
+  resumeAssistance: () => ipcRenderer.invoke('resume-assistance'),
+  getAssistanceStatus: () => ipcRenderer.invoke('get-assistance-status'),
+  onAssistanceStatus: (callback) => ipcRenderer.on('assistance-status', callback),
+  cancelActiveGeneration: () => ipcRenderer.invoke('cancel-active-generation'),
+  sendAudioChunk: (buffer, captureId) => ipcRenderer.send('audio-chunk', { buffer, captureId }),
+  reportRendererAudioCaptureReady: (captureId) => ipcRenderer.invoke('renderer-audio-capture-ready', captureId),
+  reportRendererAudioCaptureFailed: (captureId, message) => ipcRenderer.invoke('renderer-audio-capture-failed', captureId, message),
   getSpeechAvailability: () => ipcRenderer.invoke('get-speech-availability'),
   
   // Window management
@@ -31,16 +38,21 @@ contextBridge.exposeInMainWorld('electronAPI', {
   sendChatMessage: (text) => ipcRenderer.invoke('send-chat-message', text),
   getSkillPrompt: (skillName) => ipcRenderer.invoke('get-skill-prompt', skillName),
   
-  // Gemini LLM configuration
-  setGeminiApiKey: (apiKey) => ipcRenderer.invoke('set-gemini-api-key', apiKey),
-  getGeminiStatus: () => ipcRenderer.invoke('get-gemini-status'),
-  testGeminiConnection: () => ipcRenderer.invoke('test-gemini-connection'),
+  // ChatGPT account integration; tokens and credentials stay in the main process.
+  getChatGPTSession: () => ipcRenderer.invoke('get-chatgpt-session'),
+  signInToChatGPT: () => ipcRenderer.invoke('sign-in-chatgpt'),
+  cancelChatGPTSignIn: () => ipcRenderer.invoke('cancel-chatgpt-sign-in'),
+  listChatGPTModels: () => ipcRenderer.invoke('list-chatgpt-models'),
+  selectChatGPTModel: (model) => ipcRenderer.invoke('select-chatgpt-model', model),
+  testChatGPTConnection: () => ipcRenderer.invoke('test-chatgpt-connection'),
+  disconnectChatGPTAccount: () => ipcRenderer.invoke('disconnect-chatgpt-account'),
   
   // Settings
   showSettings: () => ipcRenderer.invoke('show-settings'),
   hideSettings: () => ipcRenderer.invoke('hide-settings'),
   getSettings: () => ipcRenderer.invoke('get-settings'),
   saveSettings: (settings) => ipcRenderer.invoke('save-settings', settings),
+  saveInterviewPreferences: (preferences) => ipcRenderer.invoke('save-interview-preferences', preferences),
 
   // First-run onboarding
   getFirstRunStatus: () => ipcRenderer.invoke('get-first-run-status'),
@@ -59,7 +71,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   updateAppIcon: (iconKey) => ipcRenderer.invoke('update-app-icon', iconKey),
   updateActiveSkill: (skill) => ipcRenderer.invoke('update-active-skill', skill),
-  restartAppForStealth: () => ipcRenderer.invoke('restart-app-for-stealth'),
   closeWindow: () => ipcRenderer.invoke('close-window'),
   notifyMainWindowReady: () => {
     try {
@@ -109,7 +120,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   onTranscriptionLlmResponse: (callback) => ipcRenderer.on('transcription-llm-response', callback),
   onTranscriptionLlmResponseStart: (callback) => ipcRenderer.on('transcription-llm-response-start', callback),
   onTranscriptionLlmResponseChunk: (callback) => ipcRenderer.on('transcription-llm-response-chunk', callback),
-  onOpenGeminiConfig: (callback) => ipcRenderer.on('open-gemini-config', callback),
+  onTranscriptionLlmResponseCancelled: (callback) => ipcRenderer.on('transcription-llm-response-cancelled', callback),
   onDisplayLlmResponse: (callback) => ipcRenderer.on('display-llm-response', callback),
   onShowLoading: (callback) => ipcRenderer.on('show-loading', callback),
   onSkillChanged: (callback) => ipcRenderer.on('skill-changed', callback),
@@ -151,7 +162,8 @@ contextBridge.exposeInMainWorld('api', {
             'skill-updated',
             'update-skill',
             'recording-started',
-            'recording-stopped'
+            'recording-stopped',
+            'transcription-llm-response-cancelled'
         ];
         if (validChannels.includes(channel)) {
             ipcRenderer.on(channel, (event, ...args) => func(...args));

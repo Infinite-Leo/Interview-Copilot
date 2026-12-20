@@ -31,7 +31,7 @@
   "license": "ISC",
   "dependencies": {
     "@fortawesome/fontawesome-free": "^7.2.0",
-    "@google/genai": "^2.9.0",
+    "@siwc/local": "file:../sign-in-with-chatgpt-devkit/packages/local",
     "dotenv": "^16.3.1",
     "markdown": "^0.5.0",
     "marked": "^15.0.12",
@@ -42,7 +42,7 @@
     "winston-daily-rotate-file": "^4.7.1"
   },
   "devDependencies": {
-    "electron": "^29.1.0",
+    "electron": "^42.11.4",
     "electron-builder": "^24.13.3"
   },
   "build": {
@@ -67,7 +67,8 @@
     "asarUnpack": [
       "assests/icons/**/*",
       "prompts/**/*",
-      "scripts/whisper_worker.py"
+      "scripts/whisper_worker.py",
+      "scripts/vision_ocr.swift"
     ],
     "mac": {
       "category": "public.app-category.utilities",

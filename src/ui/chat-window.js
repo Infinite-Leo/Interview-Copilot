@@ -171,6 +171,12 @@ class ChatWindowUI {
                     }
                 });
             }
+            if (window.electronAPI.onTranscriptionLlmResponseCancelled) {
+                window.electronAPI.onTranscriptionLlmResponseCancelled((_event, data) => {
+                    this.discardStreamingResponse(data?.messageId);
+                    this.hideThinkingIndicator();
+                });
+            }
         }
         
         // UI event handlers
@@ -438,6 +444,14 @@ class ChatWindowUI {
             delete this._streamBuffers[messageId];
         }
         this.renderAssistantResponse(response);
+    }
+
+    discardStreamingResponse(messageId) {
+        if (!messageId) return;
+        const messageDiv = this.elements.chatMessages &&
+            this.elements.chatMessages.querySelector(`[data-stream-id="${messageId}"]`);
+        messageDiv?.remove();
+        if (this._streamBuffers) delete this._streamBuffers[messageId];
     }
 
     // Split AI response into plain text and code snippets and append to chat

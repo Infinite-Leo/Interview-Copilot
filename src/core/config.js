@@ -13,7 +13,6 @@ class ConfigManager {
       app: {
         name: 'OpenCluely',
         version: '1.0.0',
-        processTitle: 'OpenCluely',
         dataDir: this.appDataDir,
         isDevelopment: this.env === 'development',
         isProduction: this.env === 'production'
@@ -36,24 +35,6 @@ class ConfigManager {
         language: 'eng',
         tempDir: os.tmpdir(),
         cleanupDelay: 5000
-      },
-
-      llm: {
-        gemini: {
-          model: 'gemini-3.1-flash-lite',
-          fallbackModels: ['gemini-2.5-flash-lite', 'gemini-3.5-flash'],
-          maxRetries: 3,
-          timeout: 30000,
-          fallbackEnabled: true,
-          enableFallbackMethod: true,
-          generation: {
-            temperature: 0.7,
-            topK: 32,
-            topP: 0.9,
-            maxOutputTokens: 4096,
-            thinkingConfig: { thinkingBudget: 0 }
-          }
-        }
       },
 
       speech: {
@@ -97,11 +78,6 @@ class ConfigManager {
         clearOnRestart: false
       },
 
-      stealth: {
-        hideFromDock: true,
-        noAttachConsole: true,
-        disguiseProcess: true
-      }
     };
   }
 
@@ -116,10 +92,6 @@ class ConfigManager {
     target[lastKey] = value;
   }
 
-  getApiKey(service) {
-    const envKey = `${service.toUpperCase()}_API_KEY`;
-    return process.env[envKey];
-  }
 
   isFeatureEnabled(feature) {
     return this.get(`features.${feature}`) !== false;

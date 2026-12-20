@@ -1,383 +1,7 @@
-// Enhanced polyfills for Azure Speech SDK in Node.js environment
-if (typeof window === 'undefined') {
-  global.window = {
-    navigator: {
-      userAgent: 'Node.js',
-      platform: 'node',
-      mediaDevices: {
-        getUserMedia: () => Promise.resolve({
-          getAudioTracks: () => [],
-          getTracks: () => [],
-          stop: () => {}
-        }),
-        getSupportedConstraints: () => ({
-          audio: true,
-          video: false,
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-          sampleRate: true,
-          sampleSize: true,
-          channelCount: true
-        }),
-        enumerateDevices: () => Promise.resolve([
-          {
-            deviceId: 'default',
-            kind: 'audioinput',
-            label: 'Default - Microphone',
-            groupId: 'default'
-          }
-        ])
-      }
-    },
-    document: {
-      createElement: (tagName) => {
-        const element = {
-          addEventListener: () => {},
-          removeEventListener: () => {},
-          setAttribute: () => {},
-          getAttribute: () => null,
-          style: {},
-          tagName: tagName.toUpperCase(),
-          nodeType: 1,
-          nodeName: tagName.toUpperCase(),
-          appendChild: () => {},
-          removeChild: () => {},
-          insertBefore: () => {},
-          cloneNode: () => element,
-          hasAttribute: () => false,
-          removeAttribute: () => {},
-          click: () => {},
-          focus: () => {},
-          blur: () => {}
-        };
-
-        if (tagName.toLowerCase() === 'audio') {
-          Object.assign(element, {
-            play: () => Promise.resolve(),
-            pause: () => {},
-            load: () => {},
-            canPlayType: () => 'probably',
-            volume: 1,
-            muted: false,
-            paused: true,
-            ended: false,
-            currentTime: 0,
-            duration: 0,
-            playbackRate: 1,
-            defaultPlaybackRate: 1,
-            readyState: 4,
-            networkState: 1,
-            autoplay: false,
-            loop: false,
-            controls: false,
-            crossOrigin: null,
-            preload: 'metadata',
-            src: '',
-            currentSrc: ''
-          });
-        }
-
-        return element;
-      },
-      getElementById: () => null,
-      getElementsByTagName: () => [],
-      getElementsByClassName: () => [],
-      querySelector: () => null,
-      querySelectorAll: () => [],
-      body: {
-        appendChild: () => {},
-        removeChild: () => {},
-        insertBefore: () => {},
-        style: {}
-      },
-      head: {
-        appendChild: () => {},
-        removeChild: () => {},
-        insertBefore: () => {},
-        style: {}
-      }
-    },
-    location: {
-      href: 'file:///',
-      protocol: 'file:',
-      host: '',
-      hostname: '',
-      port: '',
-      pathname: '/',
-      search: '',
-      hash: '',
-      origin: 'file://'
-    },
-    addEventListener: () => {},
-    removeEventListener: () => {},
-    setTimeout: global.setTimeout,
-    clearTimeout: global.clearTimeout,
-    setInterval: global.setInterval,
-    clearInterval: global.clearInterval,
-    requestAnimationFrame: (callback) => global.setTimeout(callback, 16),
-    cancelAnimationFrame: global.clearTimeout,
-    console: global.console || {
-      log: () => {},
-      error: () => {},
-      warn: () => {},
-      info: () => {},
-      debug: () => {}
-    },
-    AudioContext: class AudioContext {
-      constructor() {
-        this.state = 'running';
-        this.sampleRate = 16000;
-        this.currentTime = 0;
-        this.listener = {
-          setPosition: () => {},
-          setOrientation: () => {}
-        };
-        this.destination = {
-          connect: () => {},
-          disconnect: () => {},
-          channelCount: 2,
-          channelCountMode: 'explicit',
-          channelInterpretation: 'speakers'
-        };
-      }
-      createMediaStreamSource(stream) {
-        return {
-          connect: () => {},
-          disconnect: () => {},
-          mediaStream: stream
-        };
-      }
-      createGain() {
-        return {
-          connect: () => {},
-          disconnect: () => {},
-          gain: {
-            value: 1,
-            setValueAtTime: () => {},
-            linearRampToValueAtTime: () => {},
-            exponentialRampToValueAtTime: () => {}
-          }
-        };
-      }
-      createScriptProcessor(bufferSize = 4096, inputChannels = 1, outputChannels = 1) {
-        return {
-          connect: () => {},
-          disconnect: () => {},
-          onaudioprocess: null,
-          bufferSize,
-          numberOfInputs: inputChannels,
-          numberOfOutputs: outputChannels
-        };
-      }
-      createAnalyser() {
-        return {
-          connect: () => {},
-          disconnect: () => {},
-          fftSize: 2048,
-          frequencyBinCount: 1024,
-          minDecibels: -100,
-          maxDecibels: -30,
-          smoothingTimeConstant: 0.8,
-          getByteFrequencyData: () => {},
-          getByteTimeDomainData: () => {},
-          getFloatFrequencyData: () => {},
-          getFloatTimeDomainData: () => {}
-        };
-      }
-      decodeAudioData() {
-        return Promise.resolve({
-          length: 44100,
-          sampleRate: 44100,
-          numberOfChannels: 1,
-          duration: 1,
-          getChannelData: () => new Float32Array(44100)
-        });
-      }
-      suspend() {
-        this.state = 'suspended';
-        return Promise.resolve();
-      }
-      resume() {
-        this.state = 'running';
-        return Promise.resolve();
-      }
-      close() {
-        this.state = 'closed';
-        return Promise.resolve();
-      }
-    },
-    webkitAudioContext: class webkitAudioContext {
-      constructor() {
-        this.state = 'running';
-        this.sampleRate = 16000;
-        this.currentTime = 0;
-        this.listener = {
-          setPosition: () => {},
-          setOrientation: () => {}
-        };
-        this.destination = {
-          connect: () => {},
-          disconnect: () => {},
-          channelCount: 2,
-          channelCountMode: 'explicit',
-          channelInterpretation: 'speakers'
-        };
-      }
-      createMediaStreamSource(stream) {
-        return {
-          connect: () => {},
-          disconnect: () => {},
-          mediaStream: stream
-        };
-      }
-      createGain() {
-        return {
-          connect: () => {},
-          disconnect: () => {},
-          gain: {
-            value: 1,
-            setValueAtTime: () => {},
-            linearRampToValueAtTime: () => {},
-            exponentialRampToValueAtTime: () => {}
-          }
-        };
-      }
-      createScriptProcessor(bufferSize = 4096, inputChannels = 1, outputChannels = 1) {
-        return {
-          connect: () => {},
-          disconnect: () => {},
-          onaudioprocess: null,
-          bufferSize,
-          numberOfInputs: inputChannels,
-          numberOfOutputs: outputChannels
-        };
-      }
-      createAnalyser() {
-        return {
-          connect: () => {},
-          disconnect: () => {},
-          fftSize: 2048,
-          frequencyBinCount: 1024,
-          minDecibels: -100,
-          maxDecibels: -30,
-          smoothingTimeConstant: 0.8,
-          getByteFrequencyData: () => {},
-          getByteTimeDomainData: () => {},
-          getFloatFrequencyData: () => {},
-          getFloatTimeDomainData: () => {}
-        };
-      }
-      decodeAudioData() {
-        return Promise.resolve({
-          length: 44100,
-          sampleRate: 44100,
-          numberOfChannels: 1,
-          duration: 1,
-          getChannelData: () => new Float32Array(44100)
-        });
-      }
-      suspend() {
-        this.state = 'suspended';
-        return Promise.resolve();
-      }
-      resume() {
-        this.state = 'running';
-        return Promise.resolve();
-      }
-      close() {
-        this.state = 'closed';
-        return Promise.resolve();
-      }
-    },
-    URL: class URL {
-      constructor(url) {
-        this.href = url;
-        this.protocol = 'https:';
-        this.host = 'localhost';
-        this.hostname = 'localhost';
-        this.port = '';
-        this.pathname = '/';
-        this.search = '';
-        this.hash = '';
-        this.origin = 'https://localhost';
-      }
-      toString() {
-        return this.href;
-      }
-    },
-    Blob: class Blob {
-      constructor(parts = [], options = {}) {
-        this.size = 0;
-        this.type = options.type || '';
-        this.parts = parts;
-      }
-      slice() {
-        return new Blob();
-      }
-      stream() {
-        return new ReadableStream();
-      }
-      text() {
-        return Promise.resolve('');
-      }
-      arrayBuffer() {
-        return Promise.resolve(new ArrayBuffer(0));
-      }
-    },
-    File: class File {
-      constructor(parts, name, options = {}) {
-        this.name = name;
-        this.size = 0;
-        this.type = options.type || '';
-        this.lastModified = Date.now();
-        this.parts = parts;
-      }
-      slice() {
-        return new File([], this.name);
-      }
-      stream() {
-        return new ReadableStream();
-      }
-      text() {
-        return Promise.resolve('');
-      }
-      arrayBuffer() {
-        return Promise.resolve(new ArrayBuffer(0));
-      }
-    }
-  };
-  global.document = global.window.document;
-  global.navigator = global.window.navigator;
-  global.AudioContext = global.window.AudioContext;
-  global.webkitAudioContext = global.window.webkitAudioContext;
-  global.URL = global.window.URL;
-  global.Blob = global.window.Blob;
-  global.File = global.window.File;
-
-  if (!global.performance) {
-    global.performance = {
-      now: () => Date.now(),
-      mark: () => {},
-      measure: () => {},
-      clearMarks: () => {},
-      clearMeasures: () => {},
-      getEntriesByName: () => [],
-      getEntriesByType: () => []
-    };
-  }
-
-  if (!global.crypto) {
-    global.crypto = {
-      getRandomValues: (arr) => {
-        for (let i = 0; i < arr.length; i++) {
-          arr[i] = Math.floor(Math.random() * 256);
-        }
-        return arr;
-      }
-    };
-  }
-}
+// The Azure Speech SDK includes a Node runtime. Do not install fake browser
+// globals in Electron's main process: libraries such as OpenAI's client inspect
+// `window` and `document` to distinguish trusted Node code from browser code.
+// Replacing those globals also broke native fetch and credential handling.
 
 const fs = require('fs');
 const os = require('os');
@@ -423,11 +47,19 @@ class SpeechService extends EventEmitter {
     this.transcriptionInFlight = false;
     this.pendingFlush = false;
     this.pendingFinal = false;
+    this._flushQueuePromise = null;
+    this._stopPromise = null;
+    this._resolveStopPromise = null;
+    this.transcriptionGeneration = 0;
+    this._isShutdown = false;
     this.audioProgram = null;
     this.whisperCommand = null;
     this.whisperWorker = new WhisperWorkerService();
     this.isProcessingAudio = false;
+    this.isStopping = false;
     this.manualStopRequested = false;
+    this.captureSessionId = null;
+    this.useRendererCapture = false;
     this._resetVadState();
 
     this.initializeClient();
@@ -539,7 +171,7 @@ class SpeechService extends EventEmitter {
     }
   }
 
-  startRecording() {
+  startRecording({ captureId = null } = {}) {
     try {
       if (!this.available) {
         const errorMsg = `Speech provider "${this.provider}" is not available`;
@@ -553,13 +185,16 @@ class SpeechService extends EventEmitter {
         return;
       }
 
-      if (this.isProcessingAudio) {
+      if (this.isProcessingAudio || this.isStopping) {
         this.emit('status', 'Please wait for the current transcription to finish');
         return;
       }
 
       this.sessionStartTime = Date.now();
       this.retryCount = 0;
+      this.captureSessionId = captureId;
+      this.transcriptionGeneration++;
+      this._isShutdown = false;
 
       if (this.provider === 'azure') {
         this._startAzureRecording();
@@ -585,7 +220,7 @@ class SpeechService extends EventEmitter {
     }
 
     this.isRecording = true;
-    this.emit('recording-started');
+    this.emit('recording-started', { captureId: this.captureSessionId, rendererCapture: false });
     this.emit('status', 'Azure recording started');
     this._cleanup();
 
@@ -601,10 +236,12 @@ class SpeechService extends EventEmitter {
       return;
     }
 
+    const captureId = this.captureSessionId;
+    const transcriptionGeneration = this.transcriptionGeneration;
     this.recognizer.recognizing = (s, e) => {
       try {
-        if (e.result.reason === sdk.ResultReason.RecognizingSpeech) {
-          this.emit('interim-transcription', e.result.text);
+        if (e.result.reason === sdk.ResultReason.RecognizingSpeech && this.transcriptionGeneration === transcriptionGeneration) {
+          this.emit('interim-transcription', e.result.text, { captureId, transcriptionGeneration });
         }
       } catch (error) {
         logger.error('Error in recognizing handler', { error: error.message });
@@ -613,8 +250,8 @@ class SpeechService extends EventEmitter {
 
     this.recognizer.recognized = (s, e) => {
       try {
-        if (e.result.reason === sdk.ResultReason.RecognizedSpeech && e.result.text && e.result.text.trim()) {
-          this.emit('transcription', e.result.text);
+        if (e.result.reason === sdk.ResultReason.RecognizedSpeech && e.result.text && e.result.text.trim() && this.transcriptionGeneration === transcriptionGeneration) {
+          this.emit('transcription', e.result.text, { captureId, transcriptionGeneration });
         }
       } catch (error) {
         logger.error('Error in recognized handler', { error: error.message });
@@ -677,6 +314,7 @@ class SpeechService extends EventEmitter {
 
   _startWhisperRecording() {
     this._cleanup();
+    this.useRendererCapture = process.platform === 'win32' || process.platform === 'darwin';
     this.isRecording = true;
     this.segmentBuffers = [];
     this.segmentBytes = 0;
@@ -685,7 +323,10 @@ class SpeechService extends EventEmitter {
     this.pendingFinal = false;
     this.manualStopRequested = false;
     this._resetVadState();
-    this.emit('recording-started');
+    this.emit('recording-started', {
+      captureId: this.captureSessionId,
+      rendererCapture: this.useRendererCapture
+    });
     this.emit('status', 'Local Whisper recording started');
 
     if (this.whisperWorker.isConfigured()) {
@@ -712,7 +353,6 @@ class SpeechService extends EventEmitter {
     // and a child-process mic that the system TCC prompt can't attribute. The
     // renderer path uses getUserMedia, which macOS prompts for cleanly via the
     // app's NSMicrophoneUsageDescription. Linux keeps the native recorder path.
-    this.useRendererCapture = process.platform === 'win32' || process.platform === 'darwin';
     if (this.useRendererCapture) {
       this.emit('status', 'Waiting for microphone audio…');
       // The renderer starts sending chunks once it receives the recording-started event.
@@ -787,10 +427,11 @@ class SpeechService extends EventEmitter {
    * Receive raw 16kHz mono 16-bit PCM audio from the renderer and add it to
    * the current Whisper segment buffer.
    */
-  handleAudioChunkFromRenderer(chunk) {
+  handleAudioChunkFromRenderer(chunk, captureId = null) {
     if (!this.isRecording || this.provider !== 'whisper' || !this.useRendererCapture) {
       return;
     }
+    if (captureId == null || captureId !== this.captureSessionId) return;
     if (!chunk || !chunk.length) {
       return;
     }
@@ -944,12 +585,16 @@ class SpeechService extends EventEmitter {
     return buffer.length / 32;
   }
 
-  stopRecording() {
+  stopRecording({ discardPendingTranscription = false } = {}) {
     if (!this.isRecording) {
-      return;
+      return this.waitForStop();
     }
 
     this.isRecording = false;
+    this.isStopping = true;
+    this._stopPromise = new Promise((resolve) => { this._resolveStopPromise = resolve; });
+    const captureId = this.captureSessionId;
+    if (discardPendingTranscription) this.cancelPendingTranscription(captureId);
     const sessionDuration = this.sessionStartTime ? Date.now() - this.sessionStartTime : 0;
     logger.info('Stopping speech recognition session', {
       provider: this.provider,
@@ -971,21 +616,41 @@ class SpeechService extends EventEmitter {
         logger.error('Error stopping recognizer', { error: error.message });
         this._finalizeStop('Recording stopped');
       }
-      return;
+      return this._stopPromise;
     }
 
     if (this.provider === 'whisper') {
       this.isProcessingAudio = true;
-      this.emit('recording-stopped');
+      this.emit('recording-stopped', { captureId });
       this.emit('status', 'Processing local speech…');
-      this._finalizeWhisperStop({ captureAlreadyStopped: true });
-      return;
+      this._finalizeWhisperStop({ captureAlreadyStopped: true, discardPendingTranscription });
+      return this._stopPromise;
     }
 
     this._finalizeStop('Recording stopped');
+    return this.waitForStop();
   }
 
-  async _finalizeWhisperStop({ captureAlreadyStopped = false } = {}) {
+  waitForStop() {
+    return this._stopPromise || Promise.resolve({ stopped: false });
+  }
+
+  waitForWhisperFlush() {
+    return this._flushQueuePromise || Promise.resolve();
+  }
+
+  cancelPendingTranscription(captureId = this.captureSessionId) {
+    if (captureId != null && captureId !== this.captureSessionId) return false;
+    this.transcriptionGeneration++;
+    this.segmentBuffers = [];
+    this.segmentBytes = 0;
+    this.pendingFlush = false;
+    this.pendingFinal = false;
+    this._resetVadState();
+    return true;
+  }
+
+  async _finalizeWhisperStop({ captureAlreadyStopped = false, discardPendingTranscription = false } = {}) {
     if (this.segmentTimer) {
       clearInterval(this.segmentTimer);
       this.segmentTimer = null;
@@ -1001,25 +666,45 @@ class SpeechService extends EventEmitter {
     }
 
     try {
-      await this._flushWhisperSegment({ final: true });
+      if (discardPendingTranscription) {
+        await this.waitForWhisperFlush();
+      } else {
+        await this._flushWhisperSegment({ final: true });
+      }
     } catch (error) {
       logger.error('Final Whisper transcription failed', { error: error.message });
-      this.emit('error', `Whisper transcription failed: ${error.message}`);
+      if (!this._isShutdown && !discardPendingTranscription) {
+        this.emit('error', `Whisper transcription failed: ${error.message}`);
+      }
     } finally {
       this._cleanup();
       this.isProcessingAudio = false;
+      this.isStopping = false;
       this.whisperWorker.releaseWhenIdle();
       if (!captureAlreadyStopped) {
-        this.emit('recording-stopped');
+        this.emit('recording-stopped', { captureId: this.captureSessionId });
       }
       this.emit('status', 'Recording stopped');
+      const captureId = this.captureSessionId;
+      this.captureSessionId = null;
+      this._completeStop(captureId);
     }
   }
 
   _finalizeStop(statusMessage) {
     this._cleanup();
-    this.emit('recording-stopped');
+    this.emit('recording-stopped', { captureId: this.captureSessionId });
     this.emit('status', statusMessage);
+    this.captureSessionId = null;
+    this.isStopping = false;
+    this._completeStop();
+  }
+
+  _completeStop(captureId = null) {
+    const resolve = this._resolveStopPromise;
+    this._resolveStopPromise = null;
+    this._stopPromise = null;
+    if (resolve) resolve({ stopped: true, captureId });
   }
 
   _cleanup() {
@@ -1162,6 +847,7 @@ class SpeechService extends EventEmitter {
       provider: this.provider,
       isRecording: this.isRecording,
       isProcessingAudio: this.isProcessingAudio,
+      isStopping: this.isStopping,
       isInitialized: this.provider === 'azure' ? !!this.speechConfig : !!this.whisperCommand,
       sessionDuration: this.sessionStartTime ? Date.now() - this.sessionStartTime : 0,
       retryCount: this.retryCount,
@@ -1202,9 +888,12 @@ class SpeechService extends EventEmitter {
   }
 
   shutdown() {
+    this._isShutdown = true;
+    this.cancelPendingTranscription(this.captureSessionId);
     this.isRecording = false;
     this.isProcessingAudio = false;
     this._cleanup();
+    this.captureSessionId = null;
     this.whisperWorker.close();
   }
 
@@ -1807,47 +1496,50 @@ class SpeechService extends EventEmitter {
   }
 
   async _flushWhisperSegment({ final }) {
-    if (this.transcriptionInFlight) {
-      // A flush was requested while a transcription is still running. Record
-      // that we owe a follow-up flush for ANY request (not just a final one),
-      // otherwise an utterance that ended mid-transcription stays stranded in
-      // the buffer until the next utterance ends or the session stops. Track
-      // final-ness separately so a queued stop still finalises correctly.
-      this.pendingFlush = true;
-      if (final) {
-        this.pendingFinal = true;
-      }
-      return;
+    this.pendingFlush = true;
+    if (final) this.pendingFinal = true;
+    if (!this._flushQueuePromise) {
+      const wrapped = this._drainWhisperFlushQueue().finally(() => {
+        if (this._flushQueuePromise === wrapped) this._flushQueuePromise = null;
+      });
+      this._flushQueuePromise = wrapped;
     }
+    return this._flushQueuePromise;
+  }
 
-    if (!this.segmentBytes) {
-      return;
-    }
+  async _drainWhisperFlushQueue() {
+    let firstError = null;
+    while (this.pendingFlush) {
+      const final = this.pendingFinal;
+      this.pendingFlush = false;
+      this.pendingFinal = false;
+      if (!this.segmentBytes) continue;
 
-    const audioBuffer = Buffer.concat(this.segmentBuffers, this.segmentBytes);
-    this.segmentBuffers = [];
-    this.segmentBytes = 0;
+      const audioBuffer = Buffer.concat(this.segmentBuffers, this.segmentBytes);
+      this.segmentBuffers = [];
+      this.segmentBytes = 0;
+      const captureId = this.captureSessionId;
+      const generation = this.transcriptionGeneration;
+      this.transcriptionInFlight = true;
 
-    this.transcriptionInFlight = true;
-
-    try {
-      const transcript = await this._transcribeWhisperBuffer(audioBuffer);
-      const clean = transcript ? transcript.trim() : '';
-      if (clean && !this._isHallucinatedTranscript(clean)) {
-        this.emit('transcription', clean);
-      } else if (clean) {
-        logger.debug('Dropped likely Whisper silence hallucination', { transcript: clean });
+      try {
+        const transcript = await this._transcribeWhisperBuffer(audioBuffer);
+        const clean = transcript ? transcript.trim() : '';
+        if (clean && !this._isHallucinatedTranscript(clean)) {
+          if (this.captureSessionId === captureId && this.transcriptionGeneration === generation) {
+            this.emit('transcription', clean, { captureId, transcriptionGeneration: generation, final });
+          }
+        } else if (clean) {
+          logger.debug('Dropped likely Whisper silence hallucination', { transcript: clean });
+        }
+      } catch (error) {
+        firstError ||= error;
+        logger.warn('Whisper segment transcription failed', { error: error.message, final });
+      } finally {
+        this.transcriptionInFlight = false;
       }
-    } finally {
-      this.transcriptionInFlight = false;
-
-      if (this.pendingFlush) {
-        this.pendingFlush = false;
-        const runFinal = this.pendingFinal;
-        this.pendingFinal = false;
-        await this._flushWhisperSegment({ final: runFinal });
-      }
     }
+    if (firstError) throw firstError;
   }
 
   /**

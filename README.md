@@ -2,9 +2,9 @@
 
 # OpenCluely
 
-**The invisible AI interview copilot.**
+**An AI companion for practice and permitted interviews.**
 
-Real-time AI help on a stealth overlay that screen sharing cannot see. Ask by voice or screenshot, and get clear answers that stream in as you need them.
+Get streamed answers from your signed-in ChatGPT account. OpenCluely uses normal, visible application windows and does not hide from screen sharing or recording.
 
 <p>
   <a href="https://github.com/TechyCSR/OpenCluely/releases/latest"><img src="https://img.shields.io/github/v/release/TechyCSR/OpenCluely?style=for-the-badge&label=Latest&color=111111&labelColor=000000" alt="Latest release" /></a>
@@ -26,20 +26,19 @@ https://github.com/user-attachments/assets/896a7140-1e85-405d-bfbe-e05c9f3a816b
 
 ## What it is
 
-OpenCluely is a desktop app for technical interviews and practice. It places a small overlay on your screen that recording and conferencing tools do not capture. You can speak a question or take a screenshot, and the AI answers in real time. The answer streams into a floating window and an optional chat panel, with clean code blocks and syntax highlighting.
+OpenCluely is a desktop app for technical interview practice and situations where AI assistance is explicitly permitted. It displays normal application windows that remain visible to screen sharing and recording tools. You can enter text or use voice input, and answers stream into the response window and optional chat panel.
 
 It is free and open source. Processing stays on your machine, and the only thing that leaves your device is the request you send to the AI provider.
 
 ## Highlights
 
-- **Invisible overlay.** Windows stay out of Zoom, Google Meet, Microsoft Teams, Discord, and OBS captures. You see the answer, the call does not.
-- **Hidden during screen share.** When a share starts, the app can hide every window on its own.
+- **Visible application windows.** OpenCluely does not exclude windows from screen capture or automatically hide during screen sharing.
+- **ChatGPT account sign-in.** Connect through the system browser; credentials are encrypted with Electron safe storage and remain in the main process.
 - **Flexible local voice.** Choose manual start/stop capture or automatic voice-activity detection without fixed-timer sentence cuts.
 - **Configurable streamed answers.** Route voice replies to chat, the floating overlay, or both.
-- **Direct image analysis.** Screenshots go straight to Gemini for visual reasoning, with no slow OCR step in between.
+- **Streaming text responses.** Responses stream into the app's normal visible windows.
 - **Session memory.** The whole conversation is remembered, so follow-ups, edge cases, and optimizations keep their context.
 - **Language aware.** Tailored answers for C++, C, Python, Java, and JavaScript.
-- **Stealthy by design.** Runs under ordinary system names, ships with no telemetry, and keeps your session local.
 - **Cross platform.** Pre-built installers for Windows and Linux (.deb and AppImage). macOS runs from source in one command.
 
 ## Download
@@ -77,7 +76,7 @@ If you would rather build from source, three steps are all it takes.
 
    The script installs Node dependencies, creates your `.env` from the example, sets up a local Whisper virtual environment, points the config at it, and launches the app.
 
-3. Add your Gemini key.
+3. Sign in to ChatGPT from the app and choose a model.
 
    On first launch the Settings window opens automatically. Get a free key from [Google AI Studio](https://aistudio.google.com/) and paste it in, or edit `.env` directly. Both work, and changes are picked up without a restart.
 
@@ -100,11 +99,11 @@ If you would rather build from source, three steps are all it takes.
 
 ## Configuration
 
-The setup script writes sensible defaults. The only required value is a Gemini API key.
+The setup script writes sensible defaults. Sign in to your ChatGPT account from onboarding or Settings; no API key is used.
 
 ```bash
-# Required
-GEMINI_API_KEY=your_gemini_api_key_here
+# Optional, selected in the app after sign-in
+CHATGPT_MODEL=
 
 # Optional speech provider. Pick one.
 SPEECH_PROVIDER=whisper
@@ -138,15 +137,15 @@ For Azure Speech, create a Speech resource in the [Azure Portal](https://portal.
 
 ## How it works
 
-1. **Ask.** Use automatic pause detection, choose manual start/stop capture in Settings, or use the screenshot shortcut.
-2. **Reason.** Gemini reads the audio or image with full conversation context and works toward a precise answer.
+1. **Ask.** Type a prompt or use automatic pause detection / manual start-stop voice capture.
+2. **Reason.** The selected ChatGPT model responds with the available conversation context.
 3. **Answer.** Voice responses stream to chat, the overlay, or both, according to Settings.
 
 ## Keyboard shortcuts
 
 | Action | Shortcut | Description |
 |---|---|---|
-| Screenshot capture | `Cmd/Ctrl + Shift + S` | Capture the screen and analyze it with Gemini |
+| Screenshot capture | `Cmd/Ctrl + Shift + S` | Capture the screen; image input currently requires SDK support and is explicitly rejected when unavailable |
 | Toggle speech | `Alt + R` | Start or stop voice recognition, if configured |
 | Toggle visibility | `Cmd/Ctrl + Shift + V` | Show or hide all windows |
 | Toggle interaction | `Cmd/Ctrl + Shift + I` or `Alt + A` | Enable or disable click through |
@@ -159,9 +158,8 @@ OpenCluely is under active development. The core is stable and improvements ship
 
 ### Done
 
-- Stealth overlay with a draggable command bar and a click through toggle
-- Hidden during screen share, with automatic hiding when a share begins
-- Screenshot capture with direct Gemini analysis, no OCR step
+- Draggable, visible application windows with a click-through toggle
+- ChatGPT account integration with encrypted local credential storage
 - Configurable manual or VAD-driven voice capture
 - Persistent local Whisper worker with optional CUDA acceleration and idle GPU release
 - Configurable chat/overlay routing for streamed voice answers
@@ -173,14 +171,13 @@ OpenCluely is under active development. The core is stable and improvements ship
 - Optional Azure Speech and local Whisper, with an auto hiding mic button
 - Multi-monitor and area capture support
 - Window binding and positioning
-- Settings management with disguise and stealth modes
+- Settings management with account, model, and speech controls
 
 ### Planned
 
-- Multiple model backends alongside Gemini (OpenAI, Anthropic, local)
+- Additional model backends (Anthropic, local)
 - Auto typing of code snippets into editors and IDEs
 - Export of conversation history to markdown or PDF
-- Deeper stealth, including process name randomization
 
 ## Troubleshooting
 
@@ -207,7 +204,7 @@ OpenCluely is under active development. The core is stable and improvements ship
 
 <summary> Limitations </summary>
 
-- **Screen-capture invisibility does not work on Linux.** The overlay stays hidden from screen shares and recordings only on **macOS** and **Windows**. This relies on Electron's `setContentProtection`, which maps to `NSWindowSharingNone` on macOS and `WDA_EXCLUDEFROMCAPTURE` on Windows. Electron provides **no equivalent on Linux** (neither X11 nor Wayland), so on Linux the call is a silent no-op and the overlay **will be visible** to anyone you screen-share with. This is a platform limitation, not a bug — there is no window flag on Linux that excludes a window from framebuffer capture. If you need capture-invisibility, run OpenCluely on macOS or Windows. As a partial workaround on Linux, share a single application window instead of your entire screen, or place the overlay on a monitor you are not sharing.
+- **Image requests:** the installed ChatGPT account SDK accepts text-only input. OpenCluely explicitly rejects image requests rather than silently dropping their image content.
 
 </details>
 
@@ -215,9 +212,9 @@ OpenCluely is under active development. The core is stable and improvements ship
 
 ## Privacy and ethics
 
-OpenCluely collects no data and sends no telemetry. Processing happens locally, and your session stays on your device. Requests to the AI provider are encrypted in transit.
+OpenCluely collects no data and sends no telemetry. Audio transcription remains local when using Whisper. Text requests are sent to ChatGPT over its secure transport; app windows are visible to capture and sharing tools.
 
-The app is built for learning and practice. You are responsible for following the rules of any interview you take and the policies of the companies involved.
+The app is intended for learning, mock interviews, and situations where AI assistance is explicitly permitted. You are responsible for following the rules of any interview and the policies of the organizations involved.
 
 ## License
 
@@ -225,7 +222,7 @@ Released under the MIT License. See [LICENSE](LICENSE) for details.
 
 ## Acknowledgments
 
-- Google Gemini for the AI reasoning
+- @siwc/local for ChatGPT account integration
 - Azure Speech and OpenAI Whisper for optional voice input
 - Electron for the cross platform desktop runtime
 - [Vysper by varun-singhh](https://github.com/varun-singhh/Vysper) for UI and structure inspiration

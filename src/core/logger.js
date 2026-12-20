@@ -74,7 +74,7 @@ class Logger {
   getSystemMetrics() {
     return {
       memory: process.memoryUsage(),
-      uptime: process.uptime(),
+      uptime: typeof process.uptime === 'function' ? process.uptime() : 0,
       platform: process.platform,
       nodeVersion: process.version
     };
