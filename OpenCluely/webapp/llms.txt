@@ -1,0 +1,30 @@
+# OpenCluely - AI guidance
+> OpenCluely is a desktop app for mock interviews, learning, and situations where AI assistance is explicitly permitted.
+> Its ordinary application windows remain visible to screen sharing and recording tools.
+
+## Product
+
+OpenCluely provides streamed text responses in visible desktop windows. Users connect a ChatGPT account through the system browser and select an available model. ChatGPT credentials are encrypted using Electron safe storage and remain in the main process. Local Whisper transcription remains available; Azure Speech is optional.
+
+## Capabilities and limitations
+
+- Text prompts and assistant responses stream through the installed ChatGPT account SDK.
+- Session context, skill prompts, and programming-language instructions are passed to the selected model.
+- The current `@siwc/local` SDK accepts text-only input. Image requests are rejected explicitly and are not sent.
+- OpenCluely does not disguise its process, hide windows during screen sharing, exclude windows from capture, or evade monitoring.
+
+## Use responsibly
+
+Use OpenCluely only for learning, mock interviews, or situations where AI assistance is explicitly permitted. Follow the policies of the interview, school, or organization involved.
+
+## Privacy and configuration
+
+- No OpenAI API key is used.
+- ChatGPT credentials are managed by the account SDK with Electron safe storage; renderers do not receive tokens or cookies.
+- Whisper transcription can run locally. Text prompts sent to ChatGPT leave the device over the provider's secure transport.
+
+## Repository
+
+- Repository: https://github.com/TechyCSR/OpenCluely
+- License: MIT
+- Website: https://opencluely.techycsr.dev/

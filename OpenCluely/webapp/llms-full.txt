@@ -1,0 +1,30 @@
+# OpenCluely — extended product information
+
+## Project metadata
+
+- Name: OpenCluely
+- Description: Electron desktop app for mock interviews, learning, and explicitly permitted AI-assisted work.
+- Repository: https://github.com/TechyCSR/OpenCluely
+- License: MIT
+- Website: https://opencluely.techycsr.dev/
+- Platforms: Windows, macOS, Linux
+
+## Current integration
+
+- LLM: ChatGPT account integration through the installed `@siwc/local` SDK.
+- Authentication: Sign-in uses the system browser; credentials are encrypted with Electron safe storage and are not exposed to renderer processes.
+- Responses: Text requests use the SDK `streamResponse({ model, instructions, input, onDelta })` interface and stream into the application UI.
+- Model selection: The app lists models available to the signed-in account; the selected model slug is stored as non-secret configuration.
+- Speech: Local Whisper remains supported; Azure Speech is optional.
+- Images: The installed SDK currently accepts text-only input. Image requests fail explicitly rather than silently dropping the image.
+
+## Visibility and responsible use
+
+OpenCluely uses normal, taskbar-visible application windows. It does not disguise process identity, hide during screen sharing, exclude windows from capture, or attempt to evade monitoring. Use it only for learning, mock interviews, or situations where AI assistance is explicitly permitted, and follow the policies of the organization involved.
+
+## Privacy
+
+- No OpenAI API key is used.
+- OAuth tokens and cookies remain in the main process/account SDK and are encrypted at rest using Electron safe storage.
+- Local Whisper transcription can run offline. Text sent to ChatGPT is transmitted to the provider over its secure transport.
+- The application does not send telemetry.
