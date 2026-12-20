@@ -20,7 +20,7 @@ Keep the three directories in their current sibling arrangement.
 
 ## Getting started
 
-Read `HANDOVER.md` before modifying the application. It contains the development history, architecture notes, setup guidance, known issues, and outstanding verification work.
+Read `HANDOVER.md` before modifying the application. For the complete engineering record, start at [`docs/00-DOCUMENTATION-INDEX.md`](docs/00-DOCUMENTATION-INDEX.md), which links project history, architecture, ChatGPT integration, Whisper diagnostics, competitor research, known issues, testing status, and roadmap. The seven Phase 3 Hopper reports and detailed implementation audits remain under `OpenCluely/docs/`.
 
 The application and SDK have separate dependency installations. Follow their respective package instructions.
 
